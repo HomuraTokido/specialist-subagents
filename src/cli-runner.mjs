@@ -459,7 +459,7 @@ export function grokEnv(base, percent) {
 
 // `input`, when given, is written to the child's stdin and stdin is closed after it (the prompt, see the
 // header); otherwise stdin is not opened at all.
-function spawnCollect(command, args, { cwd, onLine, env, input } = {}) {
+function spawnCollect(command, args, { cwd, onLine, env, input, timeoutMs } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -484,9 +484,11 @@ function spawnCollect(command, args, { cwd, onLine, env, input } = {}) {
     const outDecoder = new StringDecoder('utf8');
     const errDecoder = new StringDecoder('utf8');
     let settled = false;
+    const timer = timeoutMs ? setTimeout(() => { try { child.kill(); } catch {} }, timeoutMs) : null;
     const finish = (code) => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
       const tailOut = outDecoder.end();
       const tailErr = errDecoder.end();
       stdout += tailOut;
@@ -819,11 +821,26 @@ function grokSpent(run) {
   return (run.usage?.output_tokens ?? 0) > 0 || (typeof run.cost === 'number' && run.cost > 0);
 }
 
+// Grok CLI validates `-m` against its cached catalog before a slow initial refresh completes (after
+// an upgrade or cache expiry, its built-in fallback only knows older models). Refresh the catalog
+// with `grok models` and confirm the requested model is actually offered before retrying once.
+async function grokRefreshCatalog(bin, model, cwd) {
+  const res = await spawnCollect(bin, ['models'], { cwd, env: process.env, timeoutMs: 30000 });
+  if (res.code !== 0) return false;
+  return res.stdout.split(/\r?\n/).some((line) => /^\s+[-*]\s+(\S+)/.exec(line)?.[1] === model);
+}
+
 async function runGrokBackend(backend, ctx) {
   const bin = grokBinary();
   if (!bin) return failure(message('grok 没跑起来（找不到 Grok CLI）', 'grok did not start (Grok CLI not found)'));
   const resumeId = ctx.previous?.kind === 'grok' ? ctx.previous.id : null;
-  const run = await grokRun(bin, backend, ctx, resumeId, resumeId ? ctx.resumePrompt : ctx.freshPrompt);
+  const prompt = resumeId ? ctx.resumePrompt : ctx.freshPrompt;
+  let run = await grokRun(bin, backend, ctx, resumeId, prompt);
+  if (run.error && !grokSpent(run) && /unknown model id/i.test(String(run.error))) {
+    if (await grokRefreshCatalog(bin, backend.model, ctx.cwd)) {
+      run = await grokRun(bin, backend, ctx, resumeId, prompt);
+    }
+  }
   const mapUsage = (list) => list.filter(Boolean).map((u) => ({
     input: u.input_tokens ?? 0,
     cacheRead: u.cache_read_input_tokens ?? 0,
