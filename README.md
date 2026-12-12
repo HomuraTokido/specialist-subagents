@@ -6,7 +6,7 @@ Persistent subagent seats shared across MCP clients, with local Codex quota avoi
 
 ![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
 
-**`English` · [`简体中文`](./README.zh-CN.md)**
+**`English` · [`简体中文`](./README.zh-CN.md)** · Spec: [`doc/PRD.md`](./doc/PRD.md)
 
 <img src="./doc/wall-preview-en.webp" width="880" alt="Live role wall with persistent specialist seats and backend controls">
 

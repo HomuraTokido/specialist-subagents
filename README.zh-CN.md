@@ -6,7 +6,7 @@
 
 ![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
 
-**`简体中文` · [`English`](./README.md)**
+**`简体中文` · [`English`](./README.md)** · 需求以 `doc/PRD.md` 为准（[查看](./doc/PRD.md)）
 
 <img src="./doc/wall-preview.webp" width="880" alt="实时岗位墙：长驻 specialist 座位与后端控制">
 
