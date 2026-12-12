@@ -20,9 +20,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Asset Notice
-
-The code and documentation are covered by the MIT License above. The default
-demo portraits in assets/roles/*.png are excluded from this MIT commercial-use
-grant and are provided for non-commercial demonstration only. See
-assets/roles/LICENSE.md for the asset-specific terms and attribution.

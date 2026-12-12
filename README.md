@@ -2,15 +2,11 @@
 
 # specialist-subagents
 
-> Spec authority: [doc/PRD.md](./doc/PRD.md) · 需求以 `doc/PRD.md` 为准.
-
 Persistent subagent seats shared across MCP clients, with local Codex quota avoidance, zero npm runtime dependencies, and an optional rework-to-skill feedback loop.
 
 ![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![MIT](https://img.shields.io/badge/license-MIT-green)
 
 **`English` · [`简体中文`](./README.zh-CN.md)**
-
-**Language:** `roles/*.md` prompt contracts are intentionally kept unchanged in Chinese as authentic production engineering samples. The Web UI (`?lang=en|zh`), CLI, MCP instructions, `dispatch/*.md`, and `doc/connect.md` default to English. Set `SPECIALIST_SUBAGENTS_LANG=zh` for Chinese mode, or use the header EN / 中文 toggle. Chinese guides live in `dispatch/zh-CN/` and `doc/connect.zh-CN.md`.
 
 <img src="./doc/wall-preview-en.webp" width="880" alt="Live role wall with persistent specialist seats and backend controls">
 
@@ -19,37 +15,9 @@ Persistent subagent seats shared across MCP clients, with local Codex quota avoi
 > [!TIP]
 > If this multi-client orchestration approach helps your workflow, please consider giving this repo a **Star** at the top right so more builders can discover it.
 
-## Why Use This / Differentiators
-
-| Common approach | This service's boundary |
-| --- | --- |
-| Subagents scoped to one client's session | Shared SQLite ledger and named seats keyed by directory (`cwd`) or subject (`domain`), reusable across MCP clients. |
-| Retry after a provider rejects work | Local Codex 5-hour/weekly quota readings move high-pressure backends later before dispatch; authentication/subscription failures cool for 30 minutes, exhausted quota until reset when known. |
-| Install a runtime dependency tree | Node.js built-in `node:sqlite` and HTTP; zero npm production dependencies here. Backend CLIs are separate prerequisites. |
-| Rewrite instructions from anecdotal feedback | Optional evidence-gated skill loop: difficulties and rework feed candidates, reviewed before activation. Contract-only use works without hskills; roles can set `skill_loop: false`. |
-
-## Explicit Non-Goals & Security Caveats
-
-- This is local orchestration, not a hosted model service or an OS sandbox. Interactive `start` / `demo` needs an installed, logged-in supported CLI, or `pi` plus `DEEPSEEK_API_KEY`; detection alone does not prove authentication.
-- `web_researcher` has shell access; Antigravity paths use `agy --dangerously-skip-permissions`. On Windows these paths have no OS-level write interception, including when `tester` falls back to Antigravity.
-- `commit_after_run` roles such as `librarian` stage **all uncommitted changes under their cwd**, including unrelated work.
-- Default binding is `127.0.0.1:43130`. Multi-user hosts need `SPECIALIST_SUBAGENTS_TOKEN`; browser origin checks do not authenticate local processes. See [full security boundaries](#security-and-permission-boundaries).
-
-## Read-Only Self-Check
-
-Zero service/model side effects: `node src/role-contract.mjs` checks role contracts without starting the daemon. Portable scenario checks: `node --test "tests/scenarios/*.scenario.mjs"` use fake backends and temporary test state without model credentials; they do not establish full PRD acceptance.
-
-## Architecture
-
-<img src="./doc/specialist-flow-en.webp" width="880" alt="MCP clients share persistent specialists through a local daemon, backend routing, and an optional skill loop">
-
-The standard MCP stdio shell forwards to a local HTTP daemon. Persistent identity and records live outside the client process in SQLite; backend changes preserve a seat's records. Claude Code, Codex, Antigravity, OpenCode, and other MCP clients can share the same service.
-
-Use it standalone, or pair it optionally with [HomuraTokido/hskills](https://github.com/HomuraTokido/hskills) for role skill evolution and cross-client rule compilation, and [HomuraTokido/hwiki](https://github.com/HomuraTokido/hwiki) for local knowledge storage, leak-screened search indexing, and hybrid retrieval. Neither companion repository is required for basic dispatch.
-
 ## Quickstart
 
-Prerequisites: **Git** (clone the repository first), **Node.js >= 22.19.0**, and an installed, logged-in `codex`, `claude`, `agy` (Antigravity), or `grok` CLI; alternatively install `pi` and configure `DEEPSEEK_API_KEY`. No npm install is needed for this repository itself. CLI subscriptions and metered model usage can cost money.
+Prerequisites: **Git** (clone the repository first), **Node.js >= 22.19.0**, and an installed, logged-in `codex`, `claude`, `agy` (Antigravity), or `grok` CLI; alternatively install `pi` and configure `DEEPSEEK_API_KEY`. No `npm install` is needed for this repository itself. CLI subscriptions and metered model usage can cost money.
 
 ```bash
 git clone https://github.com/HomuraTokido/specialist-subagents.git
@@ -58,7 +26,7 @@ node src/role-contract.mjs
 node bin/specialist-subagents.mjs start
 ```
 
-`start` listens in the foreground. Open **http://127.0.0.1:43130** for the live role wall. In another terminal, connect a client and optionally exercise a real dispatch:
+`start` listens in the foreground. Open **http://127.0.0.1:43130** for the live role wall. In another terminal, connect an MCP client and optionally exercise a real dispatch:
 
 ```bash
 node bin/specialist-subagents.mjs status
@@ -66,15 +34,16 @@ claude mcp add -s user specialist-subagents -- node "<absolute-clone-path>/bin/s
 node bin/specialist-subagents.mjs demo
 ```
 
-`demo` requires at least one logged-in CLI backend, or a configured runtime/API key, and sends real work to a model. Complete client instructions are in [doc/connect.md](./doc/connect.md).
+- **Read-only self-check (zero side effects)**: `node src/role-contract.mjs` validates role contracts without starting the daemon; `node --test "tests/scenarios/*.scenario.mjs"` runs portable scenario checks with fake backends and no model credentials.
+- **Full client setup & safety**: `demo` sends real work to a model and requires at least one logged-in CLI backend or configured runtime/API key. See [doc/connect.md](./doc/connect.md) for all MCP clients and [Security and Permission Boundaries](#security-and-permission-boundaries) before dispatching write/shell roles.
 
-Interactive onboarding offers optional pi installation into `../runtimes/pi` or skipping it (default). With a subscription CLI present, skipping is saved in `.data/onboarding.json` and is not asked again; failed installation can also continue with that CLI. Without a subscription CLI, declining or failing installation prevents activation. CLI presence does not check login. Successful pi installation alone does not establish key availability: configure `DEEPSEEK_API_KEY` before dispatch.
+### Onboarding and local runtime configuration
 
-Non-interactive `start` never reads stdin and permits watchdog startup without a detected backend, printing a warning instead of blocking. Non-interactive `demo` exits if neither a subscription CLI nor pi with a key is detected. Daemon startup is not evidence that a model can execute work.
+Interactive onboarding offers optional `pi` installation into `../runtimes/pi` or skipping it (default). With a subscription CLI present, skipping is saved in `.data/onboarding.json` and is not asked again; failed installation can also continue with that CLI. Without a subscription CLI, declining or failing installation prevents activation. CLI presence does not check login. Successful `pi` installation alone does not establish key availability: configure `DEEPSEEK_API_KEY` before dispatch.
 
-### Local runtime configuration
+Non-interactive `start` never reads stdin and permits watchdog startup without a detected backend, printing a warning instead of blocking. Non-interactive `demo` exits if neither a subscription CLI nor `pi` with a key is detected. Daemon startup is not evidence that a model can execute work.
 
-Create gitignored `.runtime.json` in the repository root for a pi entry point, optional hskills checkout, and caller title:
+Create gitignored `.runtime.json` in the repository root for a `pi` entry point, optional `hskills` checkout, and caller title:
 
 ```json
 {
@@ -84,53 +53,38 @@ Create gitignored `.runtime.json` in the repository root for a pi entry point, o
 }
 ```
 
-Optional manual pi installation uses the onboarding package version:
+Optional manual `pi` installation uses the onboarding package version:
 
 ```bash
 npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 ```
 
-### web_researcher networking and optional hwiki
+### `web_researcher` networking and optional `hwiki`
 
 Search uses `node tools/web-search.mjs "query"`, configured with `agentWebSearch` in `.runtime.json`; keys are `TAVILY_API_KEY` / `BRAVE_API_KEY`. Tavily is preferred, with configured Brave fallback on failure. Original-page extraction and site structure use separately installed and authenticated `tvly`: `tvly extract`, `tvly map`, and `tvly crawl`.
 
-When `hwiki` is installed, the role searches local notes first and writes newly sourced findings through `hwiki ai-note`. Otherwise it returns conclusions and source links directly; missing hwiki is not unfinished work.
+When `hwiki` is installed, the role searches local notes first and writes newly sourced findings through `hwiki ai-note`. Otherwise it returns conclusions and source links directly; missing `hwiki` is not unfinished work.
 
-## Security and Permission Boundaries
+## Why Use This / Differentiators
 
-`deny_intent: ["write"]` constrains the startup tool allowlist and does not grant `edit` / `write`. A role with `bash` needs sandbox and contract enforcement together: an allowlist cannot constrain every side effect of arbitrary shell commands. The default networking role `web_researcher`, and `tester` on an Antigravity fallback, use shell access and `agy --dangerously-skip-permissions`. Antigravity's Windows sandbox cannot block writes outside cwd; these paths rely on the role contract for the no-write boundary, with **no OS-level write interception**.
-
-After a `commit_after_run` role finishes, the service stages and locally commits **all uncommitted changes inside the seat's cwd**, not just files from that task. Only staged changes outside cwd cause refusal and rollback of this staging operation. Avoid directories containing unfinished manual work for such roles.
-
-Hwiki's own CLI / MCP tools only make local commits, without network synchronization. However, `librarian` defaults to `sync_remote: true`. Explicitly setting `git config --local claude.allowPush true` in the target repository authorizes this service to pull and `git push` before/after librarian work. Hwiki leak screening protects the retrieval index (`document-index`), not file writes or local git commits.
-
-The HTTP control plane validates Host against `127.0.0.1`, `localhost`, and `[::1]`. On non-GET/HEAD requests, Origin, when present, must exactly match this port's `http://127.0.0.1` or `http://localhost`; Sec-Fetch-Site must be `same-origin` / `none` when present. Nonempty JSON bodies require `Content-Type: application/json`; `POST /shutdown` accepts an empty body.
-
-Origin / Sec-Fetch-Site checks stop browser cross-site requests. Without `SPECIALIST_SUBAGENTS_TOKEN`, any local non-browser process omitting these headers can call `/seat/start`, `/presets`, and `/shutdown`, including dispatching shell-capable roles using the current user's CLI login. Set the token on multi-user machines, shared servers, or machines with untrusted local scripts.
-
-With `SPECIALIST_SUBAGENTS_TOKEN` set, every route except `GET /health` requires `Authorization: Bearer <token>`. Set the same value for daemon and CLI / MCP clients, which attach it automatically. Direct wall access and custom HTTP clients must also provide the header. An ordinary browser address bar cannot attach it; use an authenticated local proxy or client.
-
-## CLI Reference
-
-`--help` / `-h` prints full usage. Global `--port <number>` overrides `SPECIALIST_SUBAGENTS_PORT`. Start supports `--non-interactive` to suppress onboarding prompts and `--reset-onboarding` to clear saved onboarding choices.
-
-```text
-node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <seat|run> [--timeout s]|refine <role>|mcp|demo>
-```
-
-| Command | Behavior |
+| Common approach | This service's boundary |
 | --- | --- |
-| `start` / `status` / `stop` | Start, inspect, or gracefully stop the local daemon. With a watchdog installed, `stop` allows restart with updated `src/` or `roles.json` within a minute; check active tasks before stopping. |
-| `seats [state]` | List seats, optionally filtered by state. |
-| `pool` | One-line active-task and open-seat counts per role; unreachable service yields an unknown-pool message without an error or blocking. |
-| `wait <seat\|run> [--timeout s]` | Wait and print the same result as `task_result`. Default 6 hours, maximum 24; exit codes `0` done, `1` abnormal end, `2` usage error, `3` timeout. |
-| `refine <role>` | Request a skill-refinement eligibility check. |
-| `mcp` | Thin stdio forwarding shell; `--profile core` hides and disables four skill-refinement tools. Connects to an existing daemon without spawning one. |
-| `demo` | Real model dispatch after onboarding checks. |
+| Subagents scoped to one client's session | Shared SQLite ledger and named seats keyed by directory (`cwd`) or subject (`domain`), reusable across MCP clients. |
+| Retry after a provider rejects work | Local Codex 5-hour/weekly quota readings move high-pressure backends later before dispatch; authentication/subscription failures cool for 30 minutes, exhausted quota until reset when known. |
+| Install a runtime dependency tree | Node.js built-in `node:sqlite` and HTTP; zero npm production dependencies here. Backend CLIs are separate prerequisites. |
+| Rewrite instructions from anecdotal feedback | Optional evidence-gated skill loop: difficulties and rework feed candidates, reviewed before activation. Contract-only use works without `hskills`; roles can set `skill_loop: false`. |
+
+## Architecture
+
+<img src="./doc/specialist-flow-en.webp" width="880" alt="MCP clients share persistent specialists through a local daemon, backend routing, and an optional skill loop">
+
+The standard MCP stdio shell forwards to a local HTTP daemon. Persistent identity and records live outside the client process in SQLite; backend changes preserve a seat's records. Claude Code, Codex, Antigravity, OpenCode, and other MCP clients can share the same service.
+
+Use it standalone, or pair it optionally with [HomuraTokido/hskills](https://github.com/HomuraTokido/hskills) for role skill evolution and cross-client rule compilation, and [HomuraTokido/hwiki](https://github.com/HomuraTokido/hwiki) for local knowledge storage, leak-screened search indexing, and hybrid retrieval. Neither companion repository is required for basic dispatch.
 
 ## Roles and Backends
 
-### Eight roles in roles.json
+### Eight roles in `roles.json`
 
 <table>
   <tr>
@@ -160,15 +114,15 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 
 Adding a role requires `roles/<role>.md`, a matching `roles/<role>.VERSION`, and a `roles.json` entry. Missing contracts or mismatched versions fail startup before binding the port.
 
-The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits have a separate noncommercial scope; see [License](#license).
+**Language note:** `roles/*.md` prompt contracts are intentionally kept unchanged in Chinese as authentic production engineering samples. The Web UI (`?lang=en|zh`), CLI, MCP instructions, `dispatch/*.md`, and `doc/connect.md` default to English. Set `SPECIALIST_SUBAGENTS_LANG=zh` for Chinese mode, or use the header `EN / 中文` toggle. Chinese guides live in `dispatch/zh-CN/` and `doc/connect.zh-CN.md`.
 
-Role portraits visible in `doc/wall-preview*.webp` screenshots have the same **noncommercial interface demonstration only** scope, excluded from MIT commercial-use permission, with the same ZipZipPipe attribution. Replace the portraits and screenshots for commercial redistribution.
+The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits and `doc/wall-preview*.webp` screenshots have a separate noncommercial scope; see [License](#license) and [NOTICE](./NOTICE).
 
 Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `MapleMono-CN-Medium.ttf` in `assets/fonts/maple/`, falling back to system monospace. `assets/fonts/maple/*.ttf` is gitignored and absent from a clean clone.
 
 ### Execution backends and quota routing
 
-`src/cli-runner.mjs` supports subscription CLIs `codex`, `grok`, `claude`, and Antigravity's `agy`; metered DeepSeek uses pi through `src/seat-runner.mjs`. `SPECIALIST_AGY_BIN` overrides agy's path; an explicitly empty or nonexistent override does not fall back.
+`src/cli-runner.mjs` supports subscription CLIs `codex`, `grok`, `claude`, and Antigravity's `agy`; metered DeepSeek uses `pi` through `src/seat-runner.mjs`. `SPECIALIST_AGY_BIN` overrides `agy`'s path; an explicitly empty or nonexistent override does not fall back.
 
 [presets.json](./presets.json) defines order, `standard` / `max` models, effort, context sizes, compaction, and per-role `best` choices. Current examples: Codex `gpt-6.1-sol`, Antigravity standard `gemini-4-hydrogen-medium`, max `claude-opus-5-5-high`. The wall offers best defaults, a named backend, and lightning (`max`) tier; overrides live in `.data/backend-prefer.json` and `.data/presets.json`. Best defaults prioritize role fit and capability without cost preference; routing still considers health and quota. Network roles skip Codex on all platforms because its default sandbox lacks external networking. High-threshold Codex compaction (`compact.codex` / `model_context_window`) and pending end-to-end evidence: [doc/impl/compaction.md](./doc/impl/compaction.md).
 
@@ -178,7 +132,7 @@ Existing `.data/presets.json` overrides take precedence over repository `presets
 
 Failure **before work** can fall through to the next backend. Failure **after work** preserves the scene, lists changed files, and stops automatic retry. Exception: a `model_refusal*` safety-filter event allows one fresh session without history to take over, recorded as `takeover`.
 
-For roles with `dispatch`, cli-runner mounts this service's MCP and injects `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`. The leader sees dispatch/result/verdict tools; ordinary roles cannot delegate further.
+For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`. The leader sees dispatch/result/verdict tools; ordinary roles cannot delegate further.
 
 ## MCP Tools: All 19
 
@@ -196,7 +150,48 @@ For roles with `dispatch`, cli-runner mounts this service's MCP and injects `SPE
 
 - **Continuity and forks** (`src/exec.mjs`, `src/closing.mjs`): every run records session resumption, record loading, or fresh creation. Recent records, `SPECIALIST_SEAT_HANDOFF_FILE`, and directory-change summaries accompany tasks. Contract/skill updates appear through `resume-notice.md`. A busy seat or explicit `fork` creates a parallel fork; its records rejoin the parent and it closes. Long tasks travel through `task.md` to avoid command-line limits.
 - **Asynchronous process-tree cleanup and orphan adoption** (`src/proc.mjs`): Windows uses asynchronous `taskkill /PID <pid> /T /F`; POSIX terminates process groups without blocking the event loop. Daemon restart adopts still-live recorded processes and completes normal closing.
-- **Difficulty exemptions and review gates** (`src/skill-loop.mjs`, `src/expected-traces.mjs`): five difficulties trigger refiner eligibility. `expected_traces` exempts normal outcomes such as tester finding failing code or coder finding no old references. Boundary violations, unexpected errors, and repeated retries feed evidence. Candidate `SKILL.md` reaches the configured skills repository only after human/leader `enable`. Unconfigured hskills allows contract-only use; `skill_loop: false` disables per-role refinement.
+- **Difficulty exemptions and review gates** (`src/skill-loop.mjs`, `src/expected-traces.mjs`): five difficulties trigger refiner eligibility. `expected_traces` exempts normal outcomes such as tester finding failing code or coder finding no old references. Boundary violations, unexpected errors, and repeated retries feed evidence. Candidate `SKILL.md` reaches the configured skills repository only after human/leader `enable`. Unconfigured `hskills` allows contract-only use; `skill_loop: false` disables per-role refinement.
+
+## Security and Permission Boundaries
+
+### Explicit non-goals and key caveats
+
+- This is local orchestration, not a hosted model service or an OS sandbox. Interactive `start` / `demo` needs an installed, logged-in supported CLI, or `pi` plus `DEEPSEEK_API_KEY`; detection alone does not prove authentication.
+- `web_researcher` has shell access; Antigravity paths use `agy --dangerously-skip-permissions`. On Windows these paths have no OS-level write interception, including when `tester` falls back to Antigravity.
+- `commit_after_run` roles such as `librarian` stage **all uncommitted changes under their cwd**, including unrelated work.
+- Default binding is `127.0.0.1:43130`. Multi-user hosts need `SPECIALIST_SUBAGENTS_TOKEN`; browser origin checks do not authenticate local processes.
+
+### Detailed enforcement and HTTP control-plane rules
+
+`deny_intent: ["write"]` constrains the startup tool allowlist and does not grant `edit` / `write`. A role with `bash` needs sandbox and contract enforcement together: an allowlist cannot constrain every side effect of arbitrary shell commands. The default networking role `web_researcher`, and `tester` on an Antigravity fallback, use shell access and `agy --dangerously-skip-permissions`. Antigravity's Windows sandbox cannot block writes outside `cwd`; these paths rely on the role contract for the no-write boundary, with **no OS-level write interception**.
+
+After a `commit_after_run` role finishes, the service stages and locally commits **all uncommitted changes inside the seat's `cwd`**, not just files from that task. Only staged changes outside `cwd` cause refusal and rollback of this staging operation. Avoid directories containing unfinished manual work for such roles.
+
+Hwiki's own CLI / MCP tools only make local commits, without network synchronization. However, `librarian` defaults to `sync_remote: true`. Explicitly setting `git config --local claude.allowPush true` in the target repository authorizes this service to pull and `git push` before/after librarian work. Hwiki leak screening protects the retrieval index (`document-index`), not file writes or local git commits.
+
+The HTTP control plane validates `Host` against `127.0.0.1`, `localhost`, and `[::1]`. On non-GET/HEAD requests, `Origin`, when present, must exactly match this port's `http://127.0.0.1` or `http://localhost`; `Sec-Fetch-Site` must be `same-origin` / `none` when present. Nonempty JSON bodies require `Content-Type: application/json`; `POST /shutdown` accepts an empty body.
+
+`Origin` / `Sec-Fetch-Site` checks stop browser cross-site requests. Without `SPECIALIST_SUBAGENTS_TOKEN`, any local non-browser process omitting these headers can call `/seat/start`, `/presets`, and `/shutdown`, including dispatching shell-capable roles using the current user's CLI login. Set the token on multi-user machines, shared servers, or machines with untrusted local scripts.
+
+With `SPECIALIST_SUBAGENTS_TOKEN` set, every route except `GET /health` requires `Authorization: Bearer <token>`. Set the same value for daemon and CLI / MCP clients, which attach it automatically. Direct wall access and custom HTTP clients must also provide the header. An ordinary browser address bar cannot attach it; use an authenticated local proxy or client.
+
+## CLI Reference
+
+`--help` / `-h` prints full usage. Global `--port <number>` overrides `SPECIALIST_SUBAGENTS_PORT`. `start` supports `--non-interactive` to suppress onboarding prompts and `--reset-onboarding` to clear saved onboarding choices.
+
+```text
+node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <seat|run> [--timeout s]|refine <role>|mcp|demo>
+```
+
+| Command | Behavior |
+| --- | --- |
+| `start` / `status` / `stop` | Start, inspect, or gracefully stop the local daemon. With a watchdog installed, `stop` allows restart with updated `src/` or `roles.json` within a minute; check active tasks before stopping. |
+| `seats [state]` | List seats, optionally filtered by state. |
+| `pool` | One-line active-task and open-seat counts per role; unreachable service yields an unknown-pool message without an error or blocking. |
+| `wait <seat\|run> [--timeout s]` | Wait and print the same result as `task_result`. Default 6 hours, maximum 24; exit codes `0` done, `1` abnormal end, `2` usage error, `3` timeout. |
+| `refine <role>` | Request a skill-refinement eligibility check. |
+| `mcp` | Thin stdio forwarding shell; `--profile core` hides and disables four skill-refinement tools. Connects to an existing daemon without spawning one. |
+| `demo` | Real model dispatch after onboarding checks. |
 
 ## HTTP Routes, Configuration, and Watchdog
 
@@ -216,12 +211,12 @@ For roles with `dispatch`, cli-runner mounts this service's MCP and injects `SPE
 | Setting | Meaning |
 | --- | --- |
 | `SPECIALIST_SUBAGENTS_PORT` | Daemon port, default `43130`. |
-| `SPECIALIST_SUBAGENTS_LANG` | English by default; values starting with `zh` enable Chinese. Browser `?lang=en|zh` overrides the daemon default. |
+| `SPECIALIST_SUBAGENTS_LANG` | English by default; values starting with `zh` enable Chinese. Browser `?lang=en\|zh` overrides the daemon default. |
 | `SPECIALIST_SUBAGENTS_TOKEN` | Optional Bearer authentication; same value on daemon/clients. |
-| `SPECIALIST_AGY_BIN` | Exact agy override; without override, home default then PATH. Explicit overrides never fall back. |
+| `SPECIALIST_AGY_BIN` | Exact `agy` override; without override, home default then PATH. Explicit overrides never fall back. |
 | `SPECIALIST_SUBAGENTS_DB` | Ledger path, default `.data/ledger.sqlite3`. |
 | `SPECIALIST_SUBAGENTS_MAX_CONCURRENCY` | Default `10`; overflow HTTP 429, no queue. |
-| `SPECIALIST_SUBAGENTS_RUNTIME` | pi CLI entry, alternative to `.runtime.json` `runtime`. |
+| `SPECIALIST_SUBAGENTS_RUNTIME` | `pi` CLI entry, alternative to `.runtime.json` `runtime`. |
 | `SPECIALIST_SUBAGENTS_SKILLS` / `SPECIALIST_SUBAGENTS_HSKILLS` | External skills repository: environment first, then `.runtime.json` `skills` / `hskills`. Unset resolves to `null`, without probing personal directories; contracts still work. |
 | `.schedules.json` | Gitignored machine-local schedules, checked every minute. |
 
@@ -233,9 +228,11 @@ The OS owns daemon lifetime, preventing client Job Object / cgroup shutdown from
 - macOS: `bash tools/install-watchdog.sh` registers a LaunchAgent.
 - Linux: `bash tools/install-watchdog-linux.sh` registers systemd user service `specialist-subagents-watchdog.service`; `--remove` uninstalls it.
 
-## Tests and PRD Acceptance
+## Tests, Spec Authority, and PRD Acceptance
 
-Only `node tools/prd-check.mjs` determines requirement status. `npm test` runs the test suite; it does not replace the PRD checker. [doc/PRD.md](./doc/PRD.md) supersedes `doc/REQUIREMENTS.md`; end-to-end scenarios establish behavior, component tests locate failures.
+Spec authority: [doc/PRD.md](./doc/PRD.md) (supersedes `doc/REQUIREMENTS.md`). Only `node tools/prd-check.mjs` determines requirement status; `npm test` runs the portable test suite and does not replace the PRD checker. End-to-end scenarios establish behavior, and component tests locate failures.
+
+Zero-side-effect checks: `node src/role-contract.mjs` checks role contracts without starting the daemon; `node --test "tests/scenarios/*.scenario.mjs"` uses fake backends and temporary test state without model credentials (these do not establish full PRD acceptance).
 
 Eight `LOCAL_ONLY` checks require local evidence: **H-1, H-2** (host config), **H-4, O-2** (host injection/notification), **C-6** (real ledger statistics), **B-2, K-1, K-4** (real knowledge-repository commits/synchronization). A clean clone lacks that evidence and exits **1**, reporting that local-machine evidence is required for these checks. This adds no requirement end state and is separate from portable-test success.
 
@@ -248,4 +245,4 @@ node --test --test-concurrency=4 "tests/**/*.test.mjs"
 
 ## License
 
-Code and documentation use [MIT](./LICENSE). The author's `GPT Image 2.5` demo portraits (`assets/roles/*.png`) are for **noncommercial interface demonstration only**, excluded from MIT commercial-use permission. Replace or remove them for commercial redistribution or repackaging. The character concepts in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597).
+Code and documentation use [MIT](./LICENSE). The author's `GPT Image 2.5` demo portraits (`assets/roles/*.png`) and role portraits visible in `doc/wall-preview*.webp` are for **noncommercial interface demonstration only**, excluded from MIT commercial-use permission; replace or remove them for commercial redistribution or repackaging. The character concepts in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). See [NOTICE](./NOTICE) and [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) for asset-specific terms and attribution.
