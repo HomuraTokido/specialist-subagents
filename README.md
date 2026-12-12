@@ -4,7 +4,7 @@
 
 Persistent subagent seats shared across MCP clients, with local Codex quota avoidance, zero npm runtime dependencies, and an optional rework-to-skill feedback loop.
 
-![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![MIT](https://img.shields.io/badge/license-MIT-green)
+![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
 
 **`English` · [`简体中文`](./README.zh-CN.md)**
 
@@ -34,7 +34,7 @@ claude mcp add -s user specialist-subagents -- node "<absolute-clone-path>/bin/s
 node bin/specialist-subagents.mjs demo
 ```
 
-- **Read-only self-check (zero side effects)**: `node src/role-contract.mjs` validates role contracts without starting the daemon; `node --test "tests/scenarios/*.scenario.mjs"` runs portable scenario checks with fake backends and no model credentials.
+- **Read-only self-check (zero side effects)**: `node src/role-contract.mjs` validates role contracts without starting the daemon; `node --test "tests/scenarios/*.scenario.mjs"` runs portable scenario checks with fake backends and no model credentials (these checks do not establish full PRD acceptance).
 - **Full client setup & safety**: `demo` sends real work to a model and requires at least one logged-in CLI backend or configured runtime/API key. See [doc/connect.md](./doc/connect.md) for all MCP clients and [Security and Permission Boundaries](#security-and-permission-boundaries) before dispatching write/shell roles.
 
 ### Onboarding and local runtime configuration
@@ -116,7 +116,7 @@ Adding a role requires `roles/<role>.md`, a matching `roles/<role>.VERSION`, and
 
 **Language note:** `roles/*.md` prompt contracts are intentionally kept unchanged in Chinese as authentic production engineering samples. The Web UI (`?lang=en|zh`), CLI, MCP instructions, `dispatch/*.md`, and `doc/connect.md` default to English. Set `SPECIALIST_SUBAGENTS_LANG=zh` for Chinese mode, or use the header `EN / 中文` toggle. Chinese guides live in `dispatch/zh-CN/` and `doc/connect.zh-CN.md`.
 
-The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits and `doc/wall-preview*.webp` screenshots have a separate noncommercial scope; see [License](#license) and [NOTICE](./NOTICE).
+The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits and `doc/wall-preview*.webp` screenshots have a separate noncommercial scope outside the root MIT license; see [License](#license), [NOTICE](./NOTICE), and [assets/roles/LICENSE.md](./assets/roles/LICENSE.md).
 
 Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `MapleMono-CN-Medium.ttf` in `assets/fonts/maple/`, falling back to system monospace. `assets/fonts/maple/*.ttf` is gitignored and absent from a clean clone.
 
@@ -245,4 +245,4 @@ node --test --test-concurrency=4 "tests/**/*.test.mjs"
 
 ## License
 
-Code and documentation use [MIT](./LICENSE). The author's `GPT Image 2.5` demo portraits (`assets/roles/*.png`) and role portraits visible in `doc/wall-preview*.webp` are for **noncommercial interface demonstration only**, excluded from MIT commercial-use permission; replace or remove them for commercial redistribution or repackaging. The character concepts in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). See [NOTICE](./NOTICE) and [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) for asset-specific terms and attribution.
+Code and documentation use [MIT](./LICENSE). The author's `GPT Image 2.5` demo portraits (`assets/roles/*.png`) and role portraits visible in `doc/wall-preview*.webp` are outside the scope of the root MIT license and are governed by [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) (see also [NOTICE](./NOTICE)): **noncommercial interface demonstration only**, with character concepts in `leader.png` crediting [ZipZipPipe](https://space.bilibili.com/4168597); replace or remove them for commercial redistribution or repackaging.

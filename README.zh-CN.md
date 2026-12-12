@@ -4,7 +4,7 @@
 
 跨 MCP 客户端共享长驻 subagent 座位，以本地 Codex 配额水位提前避让、零 npm 依赖 MCP 和可选返工到 skill 闭环，减少换客户端后的重复劳动。
 
-![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![MIT](https://img.shields.io/badge/license-MIT-green)
+![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
 
 **`简体中文` · [`English`](./README.md)**
 
@@ -34,8 +34,8 @@ claude mcp add -s user specialist-subagents -- node "<克隆目录绝对路径>/
 node bin/specialist-subagents.mjs demo
 ```
 
-- **只读自检（零副作用）**：`node src/role-contract.mjs` 只检查岗位合同，不启动 daemon；`node --test "tests/scenarios/*.scenario.mjs"` 使用假后端与临时测试状态跑可移植场景检查，无需模型凭据。
-- **完整接入与安全边界**：`demo` 会让模型执行真实任务，需至少一家已登录的 CLI 后端或已配置的运行时/API key。各客户端完整接法见 [doc/connect.zh-CN.md](./doc/connect.zh-CN.md)；派发带写/shell 权限岗位前建议先读[安全与权限边界](#安全与权限边界)。
+- **只读自检（零副作用）**：`node src/role-contract.mjs` 只检查岗位合同，不启动 daemon；`node --test "tests/scenarios/*.scenario.mjs"` 使用假后端与临时测试状态跑可移植场景检查，无需模型凭据（这些检查不代表整份 PRD 已验收）。
+- **完整接入与安全边界**：`demo` 会让模型执行真实任务，需至少一家已登录的 CLI 后端或已配置的运行时/API key。各客户端完整接法见 [doc/connect.zh-CN.md](./doc/connect.zh-CN.md)；派发带写/shell 权限岗位前请先阅读[安全与权限边界](#安全与权限边界)。
 
 ### 引导与本地 runtime 配置
 
@@ -116,7 +116,7 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 **语言说明：** `roles/*.md` 提示词合同刻意保持中文，作为真实生产工程样本。Web UI（`?lang=en|zh`）、CLI、MCP instructions、`dispatch/*.md` 与 `doc/connect.md` 默认英文；`SPECIALIST_SUBAGENTS_LANG=zh` 提供中文模式，网页顶栏 `EN / 中文` 可切换。中文指南位于 `dispatch/zh-CN/` 与 `doc/connect.zh-CN.md`。
 
-8 张默认演示立绘位于 `assets/roles/<role>.png`，由作者用 `GPT Image 2.5` 制作；`leader.png` 三位模型拟人形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)。用自己的图片覆盖同名文件、刷新浏览器即可生效，无需重启。立绘与 `doc/wall-preview*.webp` 截图单独限定非商业范围，见[许可](#许可)与 [NOTICE](./NOTICE)。
+8 张默认演示立绘位于 `assets/roles/<role>.png`，由作者用 `GPT Image 2.5` 制作；`leader.png` 三位模型拟人形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)。用自己的图片覆盖同名文件、刷新浏览器即可生效，无需重启。立绘与 `doc/wall-preview*.webp` 截图不在根目录 MIT 许可范围内，单独限定非商业用途，见[许可](#许可)、[NOTICE](./NOTICE) 与 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md)。
 
 代码字体优先使用已安装的 Maple Mono CN，或 `assets/fonts/maple/` 下的 `MapleMono-CN-Regular.ttf` / `MapleMono-CN-Medium.ttf`，缺省回退系统等宽字体。`assets/fonts/maple/*.ttf` 已 gitignore，干净克隆不带这些字体。
 
@@ -245,4 +245,4 @@ node --test --test-concurrency=4 "tests/**/*.test.mjs"
 
 ## 许可
 
-代码与文档采用 [MIT](./LICENSE)。作者用 `GPT Image 2.5` 制作的默认立绘（`assets/roles/*.png`）及 `doc/wall-preview*.webp` 中的岗位肖像**仅供非商业界面演示**，不纳入 MIT 商用授权范围；商业分发或二次打包需替换或移除。角色概念中的 `leader.png` 形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)。详见 [NOTICE](./NOTICE) 与 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md)。
+代码与文档采用 [MIT](./LICENSE)。作者用 `GPT Image 2.5` 制作的默认立绘（`assets/roles/*.png`）及 `doc/wall-preview*.webp` 中的岗位肖像不在根目录 MIT 许可覆盖范围内，具体条款与致谢以 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) 为准（亦见 [NOTICE](./NOTICE)）：**仅供非商业界面演示**，`leader.png` 角色形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)；商业分发或二次打包须替换或移除。

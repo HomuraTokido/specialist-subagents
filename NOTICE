@@ -1,13 +1,13 @@
 Asset Notice
 
-The code and documentation in this repository are covered by the MIT License in
-LICENSE.
+Code and documentation in this repository are licensed under the MIT License in
+the root LICENSE file.
 
 The default demo portraits in assets/roles/*.png and the role portraits visible
-in doc/wall-preview*.webp are excluded from the MIT commercial-use grant and
-are provided for non-commercial interface demonstration only. The character
-concepts in leader.png credit ZipZipPipe (https://space.bilibili.com/4168597).
+in doc/wall-preview*.webp are outside the scope of the root MIT LICENSE and are
+governed by assets/roles/LICENSE.md (non-commercial interface demonstration
+only; character concepts in leader.png credit ZipZipPipe at
+https://space.bilibili.com/4168597).
 
 Replace or remove these portraits and screenshots for commercial redistribution
-or repackaging. See assets/roles/LICENSE.md for the asset-specific terms and
-attribution.
+or repackaging.
