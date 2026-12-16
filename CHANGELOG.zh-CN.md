@@ -2,7 +2,7 @@
 
 **[English](./CHANGELOG.md) · 简体中文** · [使用说明](./README.zh-CN.md)
 
-## 0.2.0（待发布）
+## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16
 
 ### 新增
 
