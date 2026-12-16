@@ -237,6 +237,20 @@ describe('[E-2] [E-3] point dispatch and the note', () => {
     assert.match(shot.note, /no cwd given/);
   });
 
+  it('[L-2] a finished one-shot retires once and its result and verdict stay accessible by run', async () => {
+    const reply = await w.start({ role: 'explorer', task: 'finish-after:10' }, { wait: false });
+    const shown = await w.service.waitSeat(reply.seat, ['closed']);
+    assert.equal(shown.events.filter(e => e.kind === 'close').length, 1);
+    const result = await w.mcp.tool('task_result', { run: reply.run });
+    assert.equal(result.isError, false, result.text);
+    assert.equal((await w.service.call('GET', `/run?run=${reply.run}`)).json.run.status, 'done');
+    const verdict = await w.mcp.tool('seat_verdict', { seat: reply.seat, run: reply.run, verdict: 'accepted' });
+    assert.equal(verdict.isError, false, verdict.text);
+    const again = await w.mcp.tool('task_result', { run: reply.run });
+    assert.match(again.text, /accepted/);
+    assert.equal((await w.show(reply.seat)).seat.state, 'closed');
+  });
+
   it('refuses a seat that does not exist, one of another role, a one-shot seat, and the wrong cwd or domain', async () => {
     const cwd = w.dir('refusals');
     const expert = (await w.start({ role: 'explorer', task: 'finish-after:10', cwd })).seat;
@@ -256,7 +270,8 @@ describe('[E-2] [E-3] point dispatch and the note', () => {
     const wrongDomain = await w.refused({ role: 'explorer', task: 'x', seat: expert, domain: 'ai' });
     assert.match(wrongDomain, /does not match domain/);
 
-    const oneShot = (await w.start({ role: 'explorer', task: 'finish-after:10' })).seat;
+    const oneShot = (await w.start({ role: 'explorer', task: 'finish-after:10:- keep this pending' })).seat;
+    assert.equal((await w.show(oneShot)).seat.state, 'done', 'keep one-shots with unfinished work');
     assert.match(await w.refused({ role: 'explorer', task: 'x', seat: oneShot }), new RegExp(`Seat ${oneShot} is a one-shot seat with no persistent object to resume`));
 
     assert.equal((await w.service.call('GET', '/seats')).json.length, seatsBefore + 1, 'refused dispatches open no seat (only the one-shot above did)');

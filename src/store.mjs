@@ -1,3 +1,5 @@
+import { excerpt } from './handoff-doc.mjs';
+import { activeExperts, archivePlan } from './seat-retention.mjs';
 // specialist-subagents ledger store.
 // One node:sqlite file, shared by every specialist-subagents process (daemon, MCP shell, CLI, demo).
 // Nothing here is runtime specific: a seat row only carries what roles.json declares.
@@ -1680,6 +1682,19 @@ export function reconcileRunning() {
   return flipped;
 }
 
+// Maintenance uses ledger-only closeSeat, never the cancellation path.
+export function archiveFinishedSeats({ seat = null, nowMs = Date.now() } = {}) {
+  return inTransaction(() => {
+    const entries = archivePlan(conn(), { seat, nowMs }).filter((entry) => !supervised.has(entry.seat));
+    for (const entry of entries) closeSeat({ seat: entry.seat, reason: message('自动归档：', 'Auto-archived: ') + entry.reason });
+    return entries;
+  });
+}
+
+export function activeExpertCount() {
+  return activeExperts(conn()).size;
+}
+
 // Retire a seat. This only rewrites the row: stopping a running runtime is exec.mjs's closeSeatNow,
 // which kills the process tree first and then calls this.
 export function closeSeat({ seat, reason = null } = {}, lang = language()) {
@@ -1859,7 +1874,7 @@ export function expertRecords(expert, { limit = 10 } = {}) {
     entries.push({ kind, file: abs, at: at ?? null });
   };
   const runs = expertRuns(expert, { limit });
-  const held = conn().prepare('SELECT session_file, updated_at FROM seats WHERE id = ?').get(expert);
+  const held = conn().prepare('SELECT session_file, updated_at, pending_handoff FROM seats WHERE id = ?').get(expert);
   if (held?.session_file && !runs.some((run) => run.session_file === held.session_file)) add('session', held.session_file, held.updated_at);
   for (const run of runs) {
     const at = run.ended_at ?? run.started_at;
@@ -1885,7 +1900,13 @@ export function expertRecords(expert, { limit = 10 } = {}) {
       entries.push(peer);
     }
   }
-  return { entries, handoff: handoffs[0] ? path.resolve(handoffs[0]) : '' };
+  // Merge/split documents travel through the one-time marker. Keep listing
+  // their paths, but never replay one as the seat's own recovery summary.
+  const latest = handoffs[0] && path.resolve(handoffs[0]);
+  const received = latest && (held?.pending_handoff || conn().prepare(
+    "SELECT 1 FROM events WHERE seat=? AND kind='handoff' AND instr(body, ?) > 0 LIMIT 1"
+  ).get(expert, latest));
+  return { entries, handoff: latest && !received ? latest : '' };
 }
 
 // Several writes as one commit (2026-10-11). Every ledger write is its own commit otherwise, and a run
@@ -2078,6 +2099,7 @@ export function listSeatsCompact({ state = null, cwd = null, domain = null, role
     throw new Error(message(`domain 要写字符串，收到的是「${domain}」`, `domain must be a string; got "${domain}"`, lang));
   }
   const roles = new Set(database.prepare('SELECT id FROM roles').all().map((row) => row.id));
+  const active = activeExperts(database);
   const lastRun = new Map(
     database.prepare("SELECT seat, MAX(seq) AS seq, MAX(at) AS at FROM events WHERE kind = 'task' GROUP BY seat").all().map((row) => [row.seat, row])
   );
@@ -2108,6 +2130,7 @@ export function listSeatsCompact({ state = null, cwd = null, domain = null, role
       session_file: row.session_file ?? null,
       expertise: shortExpertise(row.expertise),
       state: row.state,
+      active_30d: active.has(row.id),
       visits: ran.get(row.id) ?? 0,
       backlog_items: backlogItems(row.backlog),
       last_run: lastRun.has(row.id) ? Number(lastRun.get(row.id).seq) : null,
@@ -2178,6 +2201,22 @@ function runFacts(database, row, task) {
   const endedAt = exit?.at ?? (ended ? (events.at(-1)?.at ?? null) : null);
   return { from, until, events, lastOf, exit, isLatest, ended, status, verdict, backlog, endedAt };
 }
+
+// One completed business run on this exact seat. Do not feed an earlier
+// split part, a fork, a peer's file or a failed hand-off back into the writer.
+export function handoffEvidence(seat) {
+  const database = conn();
+  const task = database.prepare(
+    "SELECT e.seq FROM runs u JOIN events e ON e.seq=u.task_seq AND e.seat=u.seat " +
+    "WHERE u.seat=? AND u.state='done' AND u.ended_at IS NOT NULL AND e.kind='task' " +
+    "AND coalesce(e.body,'') NOT LIKE '（服务消息，不是新任务）写交接：%' ORDER BY e.seq DESC LIMIT 1"
+  ).get(seat);
+  if (!task) return null;
+  const { verdict } = runFacts(database, { id: seat }, task);
+  const file = reportFile(seat, task.seq);
+  return { run: task.seq, report: excerpt(file, 2400), verdict: verdict?.slice(0, 800) };
+}
+
 
 // One run in the words a lead needs: how it ended, what it cost, whether it was judged, what it left
 // undone, and its final report cut to `budget` characters (with the file holding the whole of it).

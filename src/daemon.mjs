@@ -167,7 +167,7 @@ function dispatchPlan(role) {
 
 // Admission control for both spawn routes: refuse over the limit, otherwise hand back the seat id
 // (available synchronously) and the run's promise.
-function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null }) {
+function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null }, writingHandoff = false) {
   const limit = concurrencyLimit();
   const running = runningNow();
   if (running >= limit) {
@@ -184,6 +184,7 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
   let opened = null;
   inFlight += 1;
   const pending = runPost({
+    writingHandoff,
     role,
     plan,
     task,
@@ -249,11 +250,21 @@ function skillLoopTick(role) {
     .catch((err) => lifeLog(`skill loop (${role}): ${err.message}`));
 }
 
+// Run after the refiner has registered its outcome. Failure here must not
+// interrupt the original task, dispatch or candidate decision.
+function archiveFinished(seat = null) {
+  try { store.archiveFinishedSeats({ seat }); }
+  catch (err) { lifeLog(`auto archive (${seat ?? 'sweep'}): ${err.message}`); }
+}
+
 function afterRun(result) {
   try {
     skillLoop.reconcileRuns();
     const seat = result?.seat ? store.seatById(result.seat) : null;
-    if (seat) skillLoopTick(seat.role);
+    if (seat) {
+      archiveFinished(seat.id);
+      skillLoopTick(seat.role);
+    }
     maybeWriteHandoff(result).catch((err) => lifeLog(`active hand-off (${result?.seat}): ${err.message}`));
   } catch (err) {
     lifeLog(`skill loop after run: ${err.message}`);
@@ -268,61 +279,53 @@ function handoffStamp() {
 // H-4 (2026-10-11): "池：<角色> 在跑 n / 未关闭 m；…". One line over the roles that still hold seats:
 // how many of their runs are in flight, and how many experts they have that were never retired. Roles
 // come in the wall's order; a ledger with nothing in it says so instead of printing an empty list.
-function poolText(lang = 'en') {
+function poolSnapshot(lang = 'en') {
+  let running = 0;
   const order = new Map(store.listRoles().map((spec, index) => [spec.id, index]));
   const counts = new Map();
   for (const row of store.listSeats()) {
     if (row.state === 'closed') continue;
     const count = counts.get(row.role) ?? { running: 0, open: 0 };
     count.open += 1;
-    if (row.state === 'running') count.running += 1;
+    if (row.state === 'running') {
+      running++;
+      count.running++;
+    }
     counts.set(row.role, count);
   }
   const parts = [...counts.entries()]
     .sort(([a], [b]) => (order.get(a) ?? order.size) - (order.get(b) ?? order.size) || a.localeCompare(b))
     .map(([role, count]) => message(`${role} 在跑 ${count.running} / 未关闭 ${count.open}`, `${role} running ${count.running} / open ${count.open}`, lang));
-  return parts.length ? message(`池：${parts.join('；')}`, `pool: ${parts.join('; ')}`, lang) : message('池：现在没有在跑的单子，也没有未关闭的专家', 'pool: no running tasks or open experts', lang);
+  const text = parts.length ? message(`池：${parts.join('；')}`, `pool: ${parts.join('; ')}`, lang) : message('池：现在没有在跑的单子，也没有未关闭的专家', 'pool: no running tasks or open experts', lang);
+  const active = store.activeExpertCount();
+  const summary = message(`池：在跑 ${running}，近 30 天活跃专家 ${active}`, `pool: ${running} running, active experts in the last 30 days: ${active}`, lang);
+  return { text, running, active_30d: active, summary };
 }
 
-// S-4 (2026-10-11): a hand-off is four sections, and the third — the pitfalls — is where the lessons of
-// one object belong (they never go into a role's skill). What came back is checked against the shape it
-// was asked for, and a document that came back short is said out loud in the receiving expert's own
-// events, so a reader is not left to discover the hole.
-function noteHandoffShape({ seat, file, body }) {
-  try {
-    const missing = missingHandoffSections(body);
-    if (missing.length) store.recordEvent({ seat, kind: 'note', body: missingHandoffNote(file, missing) });
-  } catch {
-    // a note about the shape must never lose the hand-off itself
-  }
-}
-
-// The service's own hand-off run: continue the expert's session with a service message that asks it to
-// write the four-section hand-off. It occupies a concurrency slot like any run, owner recorded as
-// `handoff`. Resolves to { body, ok } where body is the expert's report text.
+// Only internal callers can mark a run as a hand-off. A client-provided
+// owner string must not suppress a normal task's pending notes or profile.
 async function dispatchHandoffRun({ role, seat, prompt }) {
-  let opened = null;
-  let pending = null;
   try {
-    const admitted = admit({ role, task: prompt, seat, owner: 'handoff' });
-    opened = admitted.opened;
-    pending = admitted.pending;
+    const row = store.seatById(seat);
+    if (row.state === 'running' || row.state === 'open' || row.state === 'closed') {
+      throw new Error(message(`座位 ${seat} 当前无法写交接（${row.state}）`, `Seat ${seat} cannot write a hand-off (${row.state})`));
+    }
+    const { opened, pending } = admit({ role, seat, task: prompt, owner: 'handoff' }, true);
+    const outcome = await pending;
+    // Never accept a cancelled run restored to 'done', a preview, or a
+    // different task's report. All three writers require a complete document.
+    const run = opened?.run && store.runByTask(seat, opened.run);
+    if (outcome?.state !== 'done' || run?.state !== 'done' || !run.report_file) {
+      const state = run?.state ?? outcome?.state ?? 'unknown';
+      throw new Error(message(`交接未完成（${state}）`, `Hand-off did not finish (${state})`));
+    }
+    const body = fs.readFileSync(run.report_file, 'utf8').trim();
+    const missing = missingHandoffSections(body);
+    if (missing.length) throw new Error(missingHandoffNote(run.report_file, missing));
+    return { ok: true, body };
   } catch (err) {
-    return { ok: false, body: '', error: err.message };
+    return { ok: false, error: err.message };
   }
-  const outcome = await pending;
-  if (outcome?.state !== 'done') {
-    return {
-      ok: false,
-      body: '',
-      error: message(`写交接这一单以 ${outcome?.state ?? '未知'} 结束`, `Hand-off run ended with state "${outcome?.state ?? 'unknown'}"`),
-    };
-  }
-  let body = '';
-  try {
-    body = store.runSummary({ seat, run: opened?.run ?? null, budget: 100000 })?.run?.report?.text ?? '';
-  } catch { body = ''; }
-  return { ok: true, body };
 }
 
 // L-1 (2026-10-11): merge expert `from` into `into`. A and B must be living experts of the same role.
@@ -339,6 +342,12 @@ async function mergeSeats({ from, into, name = null }) {
   if (a.state === 'closed') throw new Error(message(`seat_merge: ${from} 已经归档，不能再并入别人`, `seat_merge: ${from} is already archived and cannot be merged`));
   if (b.state === 'closed') throw new Error(message(`seat_merge: ${into} 已经归档，不能接收合并`, `seat_merge: ${into} is already archived and cannot receive a merge`));
 
+  const available = () => {
+    const target = store.seatById(into);
+    return from !== into && !a.pending_handoff && target && !target.pending_handoff &&
+      !['closed', 'running', 'open'].includes(target.state);
+  };
+  if (!available()) throw new Error(message('合并需要另一个空闲且没有待交接的座位', 'Choose a different idle target without a pending hand-off'));
   const written = await dispatchHandoffRun({
     role: a.role,
     seat: a.id,
@@ -348,12 +357,12 @@ async function mergeSeats({ from, into, name = null }) {
     store.recordEvent({ seat: a.id, kind: 'merge', body: message(`并入 ${b.id} 失败：${written.error}。A 没有归档。`, `Merge into ${b.id} failed: ${written.error}. Source seat left active.`) });
     throw new Error(message(`seat_merge: ${from} 写交接的那一单没有正常结束（${written.error}），A 保持原样没有归档。`, `seat_merge: hand-off run for ${from} failed (${written.error}); ${from} left unchanged and active.`));
   }
+  if (!available()) throw new Error(message('交接期间目标座位有变，未合并', 'Target changed during hand-off; merge aborted'));
   const file = path.join(store.handoffDir(b.id), `${handoffStamp()}.md`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, `${written.body}\n`, 'utf8');
   store.closeSeat({ seat: a.id, reason: message(`并入 ${b.id}`, `Merged into ${b.id}`) });
   store.setPendingHandoff({ seat: b.id, file, from: a.id });
-  noteHandoffShape({ seat: b.id, file, body: written.body });
   const row = name ? store.renameSeat({ seat: b.id, name }) : b;
   return { from: a.id, into: b.id, file, seat: row.id, name: row.name ?? null };
 }
@@ -367,8 +376,10 @@ async function splitSeats({ seat, parts }) {
   if (original.fork) throw new Error(message('seat_split: 分身座位不能拆分', 'seat_split: fork seats cannot be split'));
   if (original.state === 'closed') throw new Error(message(`seat_split: ${seat} 已经归档`, `seat_split: ${seat} is already archived`));
   if (!Array.isArray(parts) || parts.length < 2) throw new Error(message('seat_split: parts 至少要两个，每个是 { name, topic?, cwd? }', 'seat_split: parts must have at least two entries of { name, topic?, cwd? }'));
+  if (original.pending_handoff) throw new Error(message('先处理原座位待接收的交接，再拆分', 'The original seat still has a pending hand-off'));
   const names = [];
   const created = [];
+  const documents = [];
   for (const part of parts) {
     if (!part || typeof part.name !== 'string' || !part.name.trim()) {
       throw new Error(message('seat_split: 每个 part 都要有非空的 name', 'seat_split: every part must include a non-empty name'));
@@ -385,6 +396,10 @@ async function splitSeats({ seat, parts }) {
     }
     // The part's object is the original's directory + its topic, unless the caller names a different cwd.
     const cwd = part.cwd ? resolveSeatCwd(part.cwd).cwd : original.cwd ?? null;
+    documents.push({ part, cwd, written });
+  }
+  // If any writer failed there must be no half-created split seats.
+  for (const { part, cwd, written } of documents) {
     const opened = store.openSeat({ role: original.role, name: part.name.trim(), topic: part.topic ?? null, cwd, owner: original.owner });
     // openSeat leaves the seat at 'open' (about to run, which claimNamedSeat treats as busy). A split part
     // waits idle for its first task, not running now, so put it in the idle 'done' state.
@@ -393,7 +408,6 @@ async function splitSeats({ seat, parts }) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${written.body}\n`, 'utf8');
     store.setPendingHandoff({ seat: opened.seat, file, from: original.id });
-    noteHandoffShape({ seat: opened.seat, file, body: written.body });
     created.push({ seat: opened.seat, name: part.name.trim(), topic: opened.topic ?? null });
   }
   store.closeSeat({ seat: original.id, reason: message(`拆为 ${names.join('、')}`, `Split into ${names.join(', ')}`) });
@@ -414,22 +428,12 @@ async function maybeWriteHandoff(result) {
 
   // Use the exact run, not the seat's last report or its truncated preview.
   // A cancelled run can return the seat to 'done' without completing the task.
-  const { opened, pending } = admit({
-    role: row.role, seat: row.id, owner: 'handoff',
-    task: `（服务消息，不是新任务）写交接：请把当前进展写成交接文档，四节标题依次是 ${handoffTitles()}。`,
+  const written = await dispatchHandoffRun({
+    role: row.role, seat: row.id,
+    prompt: `（服务消息，不是新任务）写交接：请把当前进展写成交接文档，四节标题依次是 ${handoffTitles()}。`,
   });
-  const outcome = await pending;
-  const run = opened?.run && store.runByTask(row.id, opened.run);
-  if (outcome?.state !== 'done' || run?.state !== 'done' || !run.report_file) {
-    const state = run?.state ?? outcome?.state ?? message('无结果', 'no result');
-    throw new Error(message(`交接未完成（${state}），未标记成功`, `Handoff was not saved (${state})`));
-  }
-  const body = fs.readFileSync(run.report_file, 'utf8').trim();
-  const missing = missingHandoffSections(body);
-  if (missing.length) throw new Error(message(
-    `交接报告缺少${missing.join('、')}，原报告保留在 ${run.report_file}`,
-    `Handoff is missing ${missing.join(', ')}. Original report at ${run.report_file}`,
-  ));
+  if (!written.ok) throw new Error(written.error);
+  const body = written.body;
 
   const dir = store.handoffDir(row.id);
   fs.mkdirSync(dir, { recursive: true });
@@ -776,7 +780,7 @@ export async function route(req, res) {
   // cannot read the service says 池：未知 from its own side (bin/specialist-subagents.mjs pool).
   if (method === 'GET' && routePath === '/pool') {
     store.reconcileRunning();
-    return send(res, 200, { text: poolText(lang) });
+    return send(res, 200, poolSnapshot(lang));
   }
   // One run as the lead needs it (task_result, task_wait, seat_show's default view): how it ended,
   // usage, verdict, what it left undone and its final report within `budget` characters.
@@ -1140,7 +1144,10 @@ export async function route(req, res) {
     // A decision frees the role for its next batch: a pending candidate was what held it back. A defer
     // too: a deferred candidate does not hold the role (architecture 4.6), so a batch that filled while
     // it was pending starts now rather than at the role's next run (2026-10-01 review).
-    if (candidate && input.decision) skillLoopTick(candidate.role);
+    if (candidate && input.decision) {
+      archiveFinished();
+      skillLoopTick(candidate.role);
+    }
     return send(res, 200, { ok: true, text });
   }
   // The one-sentence reminders the MCP shell attaches to a reply (once per client session each), and
@@ -1327,6 +1334,7 @@ export function startDaemon({ port = Number(process.env.SPECIALIST_SUBAGENTS_POR
       } catch (err) {
         console.error(`specialist-subagents daemon: skill loop check failed: ${err.message}`);
       }
+      archiveFinished();
       setInterval(runSchedules, SCHEDULE_TICK_MS).unref();
       // Signals are handled once, in registerLifeLogHandlers: it writes the 'signal' line and then exits,
       // and this 'exit' listener closes the ledger on the way out. Until 2026-09-30 SIGINT and SIGTERM
@@ -1340,7 +1348,10 @@ export function startDaemon({ port = Number(process.env.SPECIALIST_SUBAGENTS_POR
       // back even while nobody dispatches. A check is one stat and one small file read.
       skillLoop.onSkillLibraryChange(lifeLog);
       skillLoop.skillLibraryCheck();
-      setInterval(() => skillLoop.skillLibraryCheck(), DEFAULT_TICK_MS).unref();
+      setInterval(() => {
+        archiveFinished();
+        skillLoop.skillLibraryCheck();
+      }, DEFAULT_TICK_MS).unref();
       // One schedule tick right away, after the restart check above: a machine that was off finds its
       // overdue posts at startup, not up to a tick later.
       runSchedules();

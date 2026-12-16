@@ -211,6 +211,45 @@ describe('reconcileRunning', () => {
 });
 
 await describe('views', { concurrency: false }, async () => {
+it('[L-2][H-4] retire only abandoned seats and keep dormant experts addressable', async () => {
+  const ctx = await loadStore();
+  const store = ctx.store;
+  const day = 86400000;
+  try {
+    const empty = store.openSeat({ role: 'tester' }).seat;
+    const db = new DatabaseSync(ctx.file);
+    try {
+      const now = Date.now();
+      const opened = Date.parse(store.seatById(empty).updated_at);
+      const expert = store.openSeat({ role: 'coder', cwd: path.dirname(ctx.file) }).seat;
+      const event = store.recordEvent({ seat: expert, kind: 'task', body: 'work' });
+      store.recordEvent({ seat: expert, kind: 'task', body: '（服务消息，不是新任务）写交接：整理记录' });
+      store.setSeatState({ seat: expert, state: 'done' });
+      const old = new Date(now - 31 * day).toISOString();
+      db.prepare('UPDATE events SET at=? WHERE seq=?').run(old, event.seq);
+      assert.equal(store.activeExpertCount(), 0, 'handoff does not count as business activity');
+      const pending = store.openSeat({ role: 'coder' }).seat;
+      store.setPendingHandoff({ seat: pending, file: 'later.md', from: expert });
+      const busy = store.openSeat({ role: 'tester' }).seat;
+      store.setSeatState({ seat: busy, state: 'running' });
+      const retired = store.openSeat({ role: 'handyman' }).seat;
+      store.recordEvent({ seat: retired, kind: 'task', body: 'former role' });
+      store.setSeatState({ seat: retired, state: 'done' });
+      db.prepare('DELETE FROM roles WHERE id=?').run('handyman');
+      assert.equal(store.archiveFinishedSeats({ seat: empty, nowMs: opened + day - 1 }).length, 0);
+      const sweep = { nowMs: now + 2 * day };
+      const removed = store.archiveFinishedSeats(sweep).map(r => r.seat);
+      assert.deepEqual(removed.sort(), [empty, retired].sort());
+      assert.deepEqual(store.archiveFinishedSeats(sweep), [], 'repeated sweeps do not repeat the close event');
+      assert.equal(store.seatById(pending).state, 'open');
+      assert.equal(store.seatById(busy).state, 'running');
+      assert.equal(store.claimSeat({ role: 'coder', cwd: path.dirname(ctx.file) }).seat, expert);
+      store.recordEvent({ seat: expert, kind: 'task', body: 'ordinary work' });
+      assert.equal(store.activeExpertCount(), 1);
+    } finally { db.close(); }
+  } finally { ctx.cleanup(); }
+});
+
 // The ledger's views for a model reader (store.listSeatsCompact, store.runSummary): who counts as a
 // living directory expert, and what one run comes back as — status, verdict, unfinished list and a
 // report cut to its budget, taken from the output when no report file exists.

@@ -557,8 +557,9 @@ describe('a brief past the command-line limit', () => {
     try {
       const started = await service.call('POST', '/seat/start', { role: 'explorer', task: HUGE });
       assert.equal(started.status, 200, started.text);
-      const detail = await service.waitSeat(started.json.seat);
-      assert.equal(detail.seat.state, 'failed');
+      const detail = await service.waitSeat(started.json.seat, ['closed']);
+      const result = await service.call('GET', `/run?run=${started.json.run}`);
+      assert.equal(result.json.run.status, 'failed');
       const said = JSON.stringify(detail.events ?? []);
       assert.match(said, /32,?767|ARG_MAX/, 'the message names the limit that was passed');
       assert.match(said, /shorten the brief|file paths and line ranges/, 'and says what to do about it');

@@ -104,6 +104,31 @@ const candidateRows = (t, role) => t.query('SELECT * FROM candidates WHERE role 
 const waitForCandidate = (t, role, count = 1) => until(() => (candidateRows(t, role).length >= count ? candidateRows(t, role) : null), `${count} candidate(s) of ${role}`);
 
 describe('the trigger', () => {
+  it('keeps a refiner seat open while its candidate is pending, then archives it after a decision with no backlog', async () => {
+    const t = await start();
+    for (let n = 1; n <= 5; n += 1) await addDifficulty(t, 'explorer', n);
+    const [candidate] = await waitForCandidate(t, 'explorer');
+    const [run] = t.query('SELECT * FROM candidate_runs WHERE candidate_id = ?', candidate.id);
+    assert.ok(run, 'the candidate is associated with its refiner run');
+    assert.equal(candidate.state, 'pending');
+    const waiting = await t.service.call('GET', `/seats/${run.seat}`);
+    assert.equal(waiting.json.seat.state, 'done', 'the pending candidate keeps its refiner seat unarchived');
+
+    const verdicts = JSON.parse(candidate.difficulty_ids).map((difficulty) => ({ difficulty, verdict: 'real' }));
+    const decided = await t.service.call('POST', '/candidates/decide', {
+      id: candidate.id,
+      verdicts,
+      decision: 'reject',
+      note: 'not now',
+    });
+    assert.equal(decided.status, 200, decided.text);
+
+    const closed = await t.service.call('GET', `/seats/${run.seat}`);
+    assert.equal(closed.json.seat.state, 'closed', 'the decision archives the seat when no backlog remains');
+    assert.ok(closed.json.events.some((event) => event.kind === 'close'), 'the seat has a close event');
+    assert.equal(t.query('SELECT state FROM candidates WHERE id = ?', candidate.id)[0].state, 'rejected', 'the reviewed candidate remains recorded');
+  });
+
   it('[S-2] four new difficulties start nothing, the fifth starts one refiner, and one batch makes one candidate', async () => {
     const t = await start();
     for (let n = 1; n <= 4; n += 1) await addDifficulty(t, 'explorer', n);

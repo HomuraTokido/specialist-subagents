@@ -604,6 +604,7 @@ function seatLine(row) {
     row.expertise ? message(`专长：${row.expertise}`, `expertise: ${row.expertise}`) : message('还没有专长说明', 'no expertise note yet'),
   ];
   if (row.topic) bits.push(message(`主题：${row.topic}`, `topic: ${row.topic}`));
+  if (row.state !== 'closed' && row.active_30d === false) bits.push(message('未计入近 30 天活跃专家', 'not counted as active in the last 30 days'));
   if (row.suggest_split) bits.push(message('建议拆分', 'suggest split'));
   return bits.join(' · ');
 }

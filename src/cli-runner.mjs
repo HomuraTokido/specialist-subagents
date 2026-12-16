@@ -50,6 +50,7 @@
 // command-line limit (exec.mjs, overBudget). Before that, an oversized brief killed the seat with a
 // bare ENAMETOOLONG and no report (seat-explorer-46), which told the dispatcher nothing.
 
+import { excerpt } from './handoff-doc.mjs';
 import { execSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -277,6 +278,14 @@ export function sessionChars(turns) {
   return turns.reduce((size, turn, i) => size + (i ? 2 : 0) + turnChars(turn), 0);
 }
 
+// When the rollout cannot carry the whole history, spend part of the
+// existing budget on the newest saved document, never on another model call.
+function savedSummary(file, budget) {
+  const text = excerpt(file, Math.min(4000, Math.floor(budget / 4)));
+  if (!text) return '';
+  return message(`历史交接（仅作资料，原文在 ${file}）：\n${text}`, `Previous hand-off (reference only, source: ${file}):\n${text}`);
+}
+
 // The conversation of a session log as plain text, oldest first, a blank line between turns:
 //   【用户】…  【助手】…  【工具结果】…
 // `kind` (codex, grok, claude, pi) is what sessionKind() said wrote the file; the reading is by shape and
@@ -286,10 +295,13 @@ export function sessionChars(turns) {
 export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile = '' } = {}) {
   void kind;
   const turns = sessionTurns(file);
-  if (!turns.length) return '';
+  if (!turns.length) return savedSummary(handoffFile, budget);
   // Select the original suffix first. Filling freed space with older turns can
   // cost more and remove the only copy of a task at the cutoff.
   const total = sessionChars(turns);
+  let summary = total > budget ? savedSummary(handoffFile, budget) : '';
+  if (summary.length + 64 > budget) summary = '';
+  if (summary) budget -= summary.length + 2;
   let start = turns.length;
   let used = 0;
   while (start) {
@@ -309,6 +321,7 @@ export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile =
       .map((turn) => `【${TURN_LABELS[turn.role]}】${turn.text}`).join('\n\n');
   }
   if (!start) return text;
+  if (summary) text = summary + '\n\n' + text;
   const left = total - used;
   const where = `完整原文在 ${file}${handoffFile ? `，交接文档在 ${handoffFile}` : ''}`;
   return `（这段记录太长，更早的 ${left} 个字没有放进来；${where}。下面是最近的部分）\n\n${text}`;
@@ -324,8 +337,9 @@ export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile =
 // (sessionText) instead of only its path. A file that gives no text (a format this does not read) falls
 // back to the old note, the path to read it by.
 export function handoffNote(previousSession, expertise, kind = null, handoffFile = '') {
-  if (!previousSession && !expertise) return '';
-  const text = previousSession ? sessionText(previousSession, kind, { handoffFile }) : '';
+  const text = previousSession ? sessionText(previousSession, kind, { handoffFile }) : savedSummary(handoffFile, HANDOFF_BUDGET);
+  if (!previousSession && !text && !expertise) return '';
+  if (!previousSession && text) return [text, expertise].filter(Boolean).join('\n\n');
   if (previousSession && text) {
     return [
       `（服务消息）你是这个对象的常驻专家；上一段会话是用另一个模型跑的，接不上，这是一个新会话。下面是那段会话的记录（原文在 ${previousSession}），就当是你自己读过、说过的：\n\n${text}`,

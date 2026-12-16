@@ -399,7 +399,11 @@ describe('[H-4] the pool in one line', () => {
     // The CLI prints the same line, for a host that can run a background command.
     const line = cli(service, 'pool');
     assert.match(line, /^pool: /, line);
-    assert.match(line, /open/, line);
+    assert.equal(line, 'pool: 0 running, active experts in the last 30 days: 1');
+    const snapshot = (await service.call('GET', '/pool?lang=zh')).json;
+    assert.equal(snapshot.running, 0);
+    assert.equal(snapshot.active_30d, 1);
+    assert.equal(snapshot.summary, '池：在跑 0，近 30 天活跃专家 1');
 
     // And a service it cannot read is not a failure: it says 未知 and goes on. A port with nothing
     // behind it is the same thing to the CLI, and stopping the sandbox service here would only add a

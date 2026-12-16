@@ -193,11 +193,17 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 | --- | --- |
 | `start` / `status` / `stop` | Start, inspect, or gracefully stop the local daemon. With a watchdog installed, `stop` allows restart with updated `src/` or `roles.json` within a minute; check active tasks before stopping. |
 | `seats [state]` | List seats, optionally filtered by state. |
-| `pool` | One-line active-task and open-seat counts per role; unreachable service yields an unknown-pool message without an error or blocking. |
+| `pool` | Shows running tasks and the number of active experts in the last 30 days. An unreachable service reports an unknown pool without blocking. |
 | `wait <seat\|run> [--timeout s]` | Wait and print the same result as `task_result`. Default 6 hours, maximum 24; exit codes `0` done, `1` abnormal end, `2` usage error, `3` timeout. |
 | `refine <role>` | Request a skill-refinement eligibility check. |
 | `mcp` | Thin stdio forwarding shell; `--profile core` hides and disables four skill-refinement tools. Connects to an existing daemon without spawning one. |
 | `demo` | Real model dispatch after onboarding checks. |
+
+The pool counts open directory and domain experts that received work in the last 30 days. It excludes hand-off requests, one-shot seats, forks and refiners. Existing integrations can still use the per-role `text` from `GET /pool`. New clients can read `running`, `active_30d` and `summary`.
+
+A finished one-shot seat or a refiner whose review has ended leaves the roster automatically. The service also checks for unused empty seats after 24 hours and retired roles. Running tasks, backlog items, pending hand-offs and pending reviews keep seats open. Inactivity alone does not retire a regular expert. Archived results, reports and verdicts remain accessible by run ID.
+
+When an expert writes a hand-off, the service supplies its expertise, unfinished work, a bounded excerpt of the last successful task report and the corresponding review when available. No access to files outside the project is required. Incomplete hand-offs leave the source seat open. If the next backend cannot load the whole session, a saved hand-off can fill part of the existing history budget.
 
 ## HTTP Routes, Configuration, and Watchdog
 

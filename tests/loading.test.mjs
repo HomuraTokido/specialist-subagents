@@ -187,6 +187,27 @@ describe('sessionText', () => {
 });
 
 describe('handoffNote', () => {
+  it('carries the saved summary within the history budget when the log is missing or clipped', () => {
+    const dir = tempDir('ssa-load-');
+    try {
+      const doc = path.join(dir, 'old.md');
+      const file = path.join(dir, 'rollout.jsonl');
+      fs.writeFileSync(doc, 'older-summary-marker\n' + 'A'.repeat(9000));
+      assert.match(handoffNote(null, '', null, doc), /older-summary-marker/);
+      fs.writeFileSync(file, JSON.stringify({ role: 'assistant', text: 'B'.repeat(70000) + 'recent-answer' }) + '\n');
+      const clipped = sessionText(file, 'codex', { handoffFile: doc });
+      assert.match(clipped, /older-summary-marker/);
+      assert.match(clipped, /recent-answer/);
+      assert.ok(clipped.length <= HANDOFF_BUDGET + 400);
+      fs.writeFileSync(file, JSON.stringify({ role: 'assistant', text: 'short complete history' }) + '\n');
+      assert.doesNotMatch(sessionText(file, 'codex', { handoffFile: doc }), /older-summary-marker/);
+      fs.unlinkSync(doc);
+      assert.equal(handoffNote(null, '', null, doc), '');
+    } finally {
+      rm(dir);
+    }
+  });
+
   it('[C-1] carries the previous conversation as text with its path, then the expertise note', () => {
     const dir = tempDir('ssa-load-');
     try {

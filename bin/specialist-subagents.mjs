@@ -230,7 +230,7 @@ async function main() {
       // says so rather than stopping or printing an error a model would chase.
       const res = await localFetch(`${BASE}/pool?lang=${zh ? 'zh' : 'en'}`, { signal: AbortSignal.timeout(2000) }).catch(() => null);
       const body = res && res.ok ? await res.json().catch(() => null) : null;
-      console.log(body?.text ?? copy('pool: unknown', '池：未知'));
+      console.log(body?.summary ?? body?.text ?? copy('pool: unknown', '池：未知'));
       break;
     }
     case 'refine': {

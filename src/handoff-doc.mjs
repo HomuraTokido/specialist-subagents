@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 // The hand-off document's shape (PRD, 2026-10-11): four sections, in this order, wherever the service
 // asks for one or reads one back — L-1 (a merge), L-3 (a split), C-1 (a session that grew past a node)
 // and S-4's second layer, the pitfalls of one object.
@@ -26,4 +28,23 @@ export function missingHandoffSections(body) {
 // The line the service records when a hand-off came back short: which sections, and what they are for.
 export function missingHandoffNote(file, missing) {
   return `交接文档 ${file} 少了这几节：${missing.join('、')}。交接固定四节——${handoffShape()}——缺一节就等于那部分理解没有交出来（尤其「踩过的坑」：它是这个对象特有的教训，不进岗位的 skill）。让写它的专家补写，或手工补进这个文件。`;
+}
+
+// Read only a prefix of a service-owned document. A missing or replaced
+// report must not turn a summary request into an instruction to open it.
+export function excerpt(file, limit) {
+  if (!file || limit < 2) return '';
+  let fd;
+  try {
+    if (!fs.lstatSync(file).isFile()) return '';
+    fd = fs.openSync(file, 'r');
+    const bytes = Buffer.alloc(limit * 4 + 4);
+    const count = fs.readSync(fd, bytes);
+    const text = bytes.toString('utf8', 0, count);
+    return (text.length > limit ? text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' : text).trim();
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }

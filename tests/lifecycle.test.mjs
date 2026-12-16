@@ -141,7 +141,9 @@ describe('the run time limit', () => {
     const { runner, grandchild } = await pids();
 
     const shown = await service.waitSeat(started.json.seat, ['failed', 'done', 'interrupted', 'closed'], 20000);
-    assert.equal(shown.seat.state, 'failed');
+    assert.equal(shown.seat.state, 'closed');
+    const timed = await service.call('GET', `/run?run=${started.json.run}`);
+    assert.equal(timed.json.run.status, 'timeout', 'archiving must retain the timeout');
     const timeout = shown.events.find((e) => e.kind === 'timeout');
     assert.ok(timeout, 'a timeout event says what happened');
     assert.match(timeout.body, /Timed out after/);
@@ -155,7 +157,9 @@ describe('the run time limit', () => {
       return res.status === 200 ? res : null;
     }, 'the slot to be released');
     assert.equal(next.status, 200);
-    await service.waitSeat(next.json.seat, ['done']);
+    const finished = await service.waitSeat(next.json.seat, ['closed']);
+    assert.equal(finished.events.filter(e => e.kind === 'close').length, 1);
+    assert.equal((await service.call('GET', `/run?run=${next.json.run}`)).json.run.status, 'done');
   });
 
   it('roles.json refuses a timeout_minutes that is not a positive number', async () => {
@@ -175,8 +179,8 @@ describe('an exception while a run is being set up', () => {
     });
     const started = await service.call('POST', '/seat/start', { role: 'explorer', task: 'finish-after:10' });
     assert.equal(started.status, 200, started.text);
-    const shown = await service.waitSeat(started.json.seat, ['failed', 'done', 'interrupted'], 10000);
-    assert.equal(shown.seat.state, 'failed');
+    const shown = await service.waitSeat(started.json.seat, ['closed'], 10000);
+    assert.equal((await service.call('GET', `/run?run=${started.json.run}`)).json.run.status, 'failed');
     assert.ok(shown.events.some((e) => e.kind === 'error' && /failed during startup or teardown/.test(e.body)));
     const again = await service.call('POST', '/seat/start', { role: 'explorer', task: 'finish-after:10' });
     assert.notEqual(again.status, 429, 'the slot was given back');
@@ -247,7 +251,9 @@ describe('[C-1] daemon active hand-off', { skip: MODE !== 'fake' }, () => {
       // The service admits an automatic run before it accepts the next request.
       const done = await sc.service.waitSeat(seat.id);
       assert.equal(done.seat.state, 'done');
-      return sc.brainSince(first.mark).filter((e) => e.phase === 'answer' && e.kind === 'handoff').length;
+      const writers = sc.brainSince(first.mark).filter((e) => e.phase === 'answer' && e.kind === 'handoff');
+      for (const entry of writers) assert.match(entry.prompt, /上次业务报告|Previous work report/);
+      return writers.length;
     }
     return { next, append, meter, dir, nodes: async () => {
       const { json } = await sc.service.call('GET', '/seats/' + seat.id + '?tail=200');
@@ -321,9 +327,24 @@ describe('[L-1] seat_merge folds A into B', () => {
       return reply;
     });
 
+    // This report is outside the fake worker's project and absent from its session.
+    if (MODE === 'fake') {
+      const file = path.join(sc.root, '.data', 'reports', a.seat, a.run + '.md');
+      assert.ok(fs.existsSync(file));
+      fs.writeFileSync(file, 'outside-project-report-marker\\n' + 'a'.repeat(12000));
+      await sc.tool('seat_verdict', { seat: a.seat, run: a.run, verdict: 'revised', note: 'corrected-by-lead' });
+    }
     await step(3, 'merge A into B', async () => {
       await sc.tool('seat_merge', { from: a.seat, into: b.seat });
     });
+
+    if (MODE === 'fake') {
+      const writer = sc.brainSince(a.mark).find((e) => e.kind === 'handoff' && e.phase === 'answer');
+      assert.match(writer.prompt, /outside-project-report-marker/);
+      assert.match(writer.prompt, /corrected-by-lead/);
+      assert.doesNotMatch(writer.prompt, /a{5000}/);
+      assert.doesNotMatch(writer.prompt, /需要时自己读或 grep/);
+    }
 
     await step(4, 'A retired with 并入, B alive', async () => {
       const shown = await sc.seat(a.seat);
@@ -343,6 +364,13 @@ describe('[L-1] seat_merge folds A into B', () => {
       assert.ok(entry, 'no brain entry for the run');
       assert.match(entry.prompt, /## 懂了什么/, 'the four-section hand-off was not attached');
       // The run after that must not carry the hand-off again.
+      if (MODE === 'fake') {
+        // Force history fallback. A consumed merge document is still a record,
+        // not the receiving expert's own rolling summary.
+        const file = (await sc.seat(b.seat)).seat.session_file;
+        assert.ok(file.startsWith(sc.root + path.sep));
+        fs.renameSync(file, file + '.unavailable');
+      }
       const again = await sc.dispatch({ role: 'explorer', seat: b.seat, task: t('问：eps', 'eps 是多少？凭你记得的回答。') });
       await sc.answer(again);
       const againEntry = sc.brainOf(again)[0];
@@ -406,6 +434,13 @@ describe('[S-4] a hand-off carries the pitfalls of this object', () => {
 
     // L-3 writes one per part, and each carries the same section.
     const split = await step(5, 'split B', () => sc.tool('seat_split', { seat: b.seat, parts: [{ name: '读 delta 的专家', topic: 'delta' }, { name: '读 eps 的专家', topic: 'eps' }] }, undefined, { timeoutMs: 90000 }));
+    if (MODE === 'fake') {
+      const writers = sc.brainSince(b.mark).filter(e => e.phase === 'answer' && e.kind === 'handoff').slice(-2);
+      assert.equal(writers.length, 2);
+      const source = writers.map(e => /(?:上次业务报告|Previous work report) #(\d+)/.exec(e.prompt)?.[1]);
+      assert.ok(source[0]);
+      assert.equal(source[0], source[1], 'both writers see the same work, not the first hand-off');
+    }
     const parts = split.json?.parts ?? split.parts;
     assert.equal(parts.length, 2);
     const handoffs = parts.map((part) => fs.readdirSync(path.join(sc.root, '.data', 'handoffs', part.seat)).filter((name) => name.endsWith('.md')));

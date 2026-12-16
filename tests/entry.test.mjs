@@ -278,7 +278,8 @@ describe('daemon + MCP shell + one dispatch', () => {
     const compact = (await service.call('GET', `/seats?view=compact&cwd=${encodeURIComponent(workdir)}`)).json;
     // L-4 (2026-10-11): the compact row also carries the session path (to compute 建议拆分 from) and the
     // topic the expert was opened under, plus the suggest_split flag the roster line renders.
-    assert.deepEqual(Object.keys(compact[0]).sort(), ['backlog_items', 'cwd', 'domain', 'expertise', 'last_run', 'last_run_at', 'name', 'role', 'seat', 'session_file', 'state', 'suggest_split', 'topic', 'visits']);
+    assert.equal(compact[0].active_30d, true);
+    assert.deepEqual(Object.keys(compact[0]).sort(), ['active_30d', 'backlog_items', 'cwd', 'domain', 'expertise', 'last_run', 'last_run_at', 'name', 'role', 'seat', 'session_file', 'state', 'suggest_split', 'topic', 'visits']);
     assert.equal(compact[0].seat, seatId);
     assert.ok('dir_state' in (await service.call('GET', '/seats')).json[0]);
     assert.equal((await service.call('GET', '/seats?view=nope')).status, 400);
