@@ -24,6 +24,9 @@ export function sessionPressure(file, windowTokens = null) {
   let compacted = false;
   const kind = sessionKind(file)?.kind;
   const turns = sessionTurns(file, (record) => {
+    if (kind === 'antigravity' && record?.type === 'CHECKPOINT' && record.status === 'DONE') {
+      compacted = true;
+    }
     if (kind === 'antigravity' && record?.type === 'PLANNER_RESPONSE') {
       if (typeof record.model === 'string' && record.model.trim()) lastModel = record.model.trim();
       // Antigravity reports cache hits separately from uncached input.

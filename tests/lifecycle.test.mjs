@@ -589,7 +589,7 @@ it('[L-4] a session past half the backend window suggests a split by length', ()
   assert.equal(p.suggest, true);
 });
 
-it('[L-4] counts the latest Antigravity request, including cached tokens, only once', () => {
+it('[L-4] counts the latest Antigravity request once and remembers completed checkpoints', () => {
   const dir = path.join(scratch, '11111111-2222-3333-4444-555555555555', '.system_generated', 'logs');
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'transcript.jsonl');
@@ -602,5 +602,15 @@ it('[L-4] counts the latest Antigravity request, including cached tokens, only o
   fs.appendFileSync(file, step(100, 399800));
   assert.equal(sessionPressure(file).suggest, false);
   assert.equal(sessionPressure(file).handoffDue, false);
+
+  const checkpoint = (status) => JSON.stringify({ type: 'CHECKPOINT', source: 'SYSTEM', status }) + '\n';
+  fs.appendFileSync(file, checkpoint('ERROR'));
+  assert.equal(sessionPressure(file).suggest, false);
+  fs.appendFileSync(file, checkpoint('DONE') + step(3000, 24000));
+  const pressure = sessionPressure(file);
+  assert.equal(pressure.hasCompaction, true);
+  assert.equal(pressure.suggest, true);
+  assert.equal(pressure.estTokens, 27100);
+  assert.equal(pressure.handoffDue, false);
 });
 });

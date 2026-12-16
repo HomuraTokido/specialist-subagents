@@ -8,6 +8,10 @@
 
 - [Product](./dispatch/product.md) is a read-only role you can call on demand to turn user-visible steps into acceptance cases. The caller chooses which cases to adopt.
 
+### Fixed
+
+- The roster now suggests splitting an Antigravity seat after a completed `CHECKPOINT`, even when context usage drops below 50%.
+
 ## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16
 
 ### Added

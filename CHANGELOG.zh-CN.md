@@ -8,6 +8,10 @@
 
 - 新增只读岗位 [Product](./dispatch/zh-CN/product.md)。按需调用，依据用户看得到的操作步骤和结果提出验收用例，由调用方决定是否采纳。
 
+### 修复
+
+- Antigravity 完成 `CHECKPOINT` 压缩后，即使上下文占用降到 50% 以下，名录也会提示拆分座位。
+
 ## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16
 
 ### 新增
