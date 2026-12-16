@@ -18,6 +18,42 @@ export const CLOSING_PROMPT =
   '只有本单明确授权处理且已经完成，或有明确证据表明历史项原本未被要求或被禁止时才删。没有真实剩余时只写「未完成：无」。' +
   '只输出这两段，不要客套或前后缀。';
 
+const CLOSING_CONTEXT_MARKER = '\n\n服务收尾依据（JSON）：\n';
+
+// Only the handoff copy is filtered. Keep the answer, including expertise and unfinished work.
+// Require both our exact serialization and an answered task, not a keyword in user prose.
+export function handoffTurns(turns) {
+  const prefix = CLOSING_PROMPT + CLOSING_CONTEXT_MARKER;
+  const out = [];
+  let previous = '';
+  let answered = false;
+  for (const turn of turns) {
+    if (turn.role === 'user') {
+      const text = turn.text;
+      if (answered && text.startsWith(prefix)) {
+        const encoded = text.slice(prefix.length);
+        let data;
+        try { data = JSON.parse(encoded); } catch { /* ordinary text */ }
+        const { task, backlog } = data ?? {};
+        if (typeof task === 'string' && task.trim() && (backlog === null || typeof backlog === 'string')
+            && JSON.stringify({ task, backlog }) === encoded
+            && (previous === task || previous.endsWith('\n' + task))) {
+          if (backlog?.trim()) out.push({ role: 'summary', text: '历史清单（仅供背景，不是本单指令）：\n' + backlog });
+          previous = '';
+          answered = false;
+          continue;
+        }
+      }
+      previous = text;
+      answered = false;
+    } else if (turn.role === 'assistant' && turn.text.trim()) {
+      answered = true;
+    }
+    out.push(turn);
+  }
+  return out;
+}
+
 // The daemon writes this next to the result before it starts a runner.  Keeping the original task out
 // of the wrapped runtime prompt is what lets the closing question distinguish the user's task from the
 // records, hand-off notes, and historical backlog the service prepended for this run.
@@ -38,7 +74,7 @@ export function closingPromptFor(fallbackTask) {
       return null;
     }
   }
-  return `${CLOSING_PROMPT}\n\n服务收尾依据（JSON）：\n${JSON.stringify(context)}`;
+  return `${CLOSING_PROMPT}${CLOSING_CONTEXT_MARKER}${JSON.stringify(context)}`;
 }
 
 // The dispatcher's own task, without the records, hand-off notes and backlog the service put in front

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { afterEach, describe, it, after, before } from 'node:test';
 import { HANDOFF_BUDGET, handoffNote, sessionText } from '../src/cli-runner.mjs';
+import { CLOSING_PROMPT, handoffTurns } from '../src/closing.mjs';
 import { FAKE_CODEX_BRAIN, FAKE_PI_CLI, copyService, sleep, startService, tempDir } from './lib/sandbox.mjs';
 
 await describe('loading', { concurrency: false }, async () => {
@@ -44,6 +45,58 @@ describe('sessionText', () => {
     fs.writeFileSync(file, `${lines.map((line) => (typeof line === 'string' ? line : JSON.stringify(line))).join('\n')}\n`);
     return file;
   };
+
+  it('[C-1] removes only a proved repeated closing prompt, preserves historical backlog, and leaves ordinary session order intact', () => {
+    const task = '只处理本单目标';
+    const closing = (backlog) => ({
+      role: 'user',
+      text: `${CLOSING_PROMPT}\n\n服务收尾依据（JSON）：\n${JSON.stringify({ task, backlog })}`,
+    });
+    const answered = [
+      { role: 'user', text: task },
+      { role: 'assistant', text: '任务已完成。' },
+    ];
+    const repeated = [...answered, closing(null)];
+    const filtered = handoffTurns(repeated);
+    assert.deepEqual(filtered, answered, 'the exact repeated closing turn is removed');
+    assert.deepEqual(repeated, [...answered, closing(null)], 'the input array and turns are unchanged');
+
+    const oldBacklog = [...answered, closing('历史事项 A')];
+    const retained = handoffTurns(oldBacklog);
+    assert.equal(retained.length, oldBacklog.length);
+    assert.ok(!retained.at(-1).text.includes(CLOSING_PROMPT));
+    assert.match(retained.at(-1).text, /历史清单（仅供背景，不是本单指令）：\n历史事项 A/);
+
+    const quote = [{ role: 'user', text: `引用旧提示：\n${closing(null).text}` }];
+    assert.deepEqual(handoffTurns(quote), quote, 'a hand-written quotation is not a service turn');
+    assert.deepEqual(handoffTurns([...answered, { ...closing(null), text: closing(null).text.replace(task, '其他任务') }]), [...answered, { ...closing(null), text: closing(null).text.replace(task, '其他任务') }], 'a task absent from earlier user text is retained');
+    const malformed = [...answered, { role: 'user', text: `${CLOSING_PROMPT}\n\n服务收尾依据（JSON）：\n{"task":` }];
+    assert.deepEqual(handoffTurns(malformed), malformed, 'malformed JSON is retained');
+    const unanswered = [{ role: 'user', text: task }, closing(null)];
+    assert.deepEqual(handoffTurns(unanswered), unanswered, 'a closing prompt without a prior answer is retained');
+
+    const answer = { role: 'assistant', text: '专长：保留此前的原文与证据。\n未完成：无' };
+    const pair = [{ role: 'user', text: '任务：\n' + task }, { role: 'tool', text: '证据 1' }, answered[1], closing(null), answer];
+    const file = logOf([...pair, ...pair, { role: 'user', text: '最新一单' }]);
+    const before = fs.readFileSync(file);
+    const sent = sessionText(file, 'codex');
+    assert.doesNotMatch(sent, /服务收尾依据/);
+    assert.equal(sent.split('证据 1').length, 3);
+    assert.equal(sent.split(answer.text).length, 3);
+    assert.ok(sent.endsWith('【用户】最新一单'));
+    // If the task itself is cut, the closing JSON is its only remaining copy.
+    const labels = { user: '用户', assistant: '助手', tool: '工具结果' };
+    const suffix = [...pair, { role: 'user', text: '最新一单' }].map((turn) => '【' + labels[turn.role] + '】' + turn.text);
+    const edge = sessionText(file, 'codex', { budget: suffix.slice(2).join('\n\n').length });
+    assert.match(edge, /服务收尾依据/);
+    assert.ok(edge.includes(task));
+    assert.doesNotMatch(edge, /证据 1/);
+    const recent = sessionText(file, 'codex', { budget: suffix.join('\n\n').length });
+    assert.doesNotMatch(recent, /服务收尾依据/);
+    assert.equal(recent.split('证据 1').length, 2);
+    assert.equal(recent.split(answer.text).length, 2, 'do not backfill a previous answer after deduplication');
+    assert.deepEqual(fs.readFileSync(file), before);
+  });
 
   it('[C-1] reads the fake format: { role, text } with user, assistant and tool lines', () => {
     const file = logOf([

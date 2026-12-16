@@ -254,9 +254,7 @@ function afterRun(result) {
     skillLoop.reconcileRuns();
     const seat = result?.seat ? store.seatById(result.seat) : null;
     if (seat) skillLoopTick(seat.role);
-    // C-1's active hand-off nodes (2026-10-11): a finished expert whose session has grown past a node
-    // gets one service-dispatched hand-off run, at most once per node.
-    maybeWriteHandoff(result);
+    maybeWriteHandoff(result).catch((err) => lifeLog(`active hand-off (${result?.seat}): ${err.message}`));
   } catch (err) {
     lifeLog(`skill loop after run: ${err.message}`);
   }
@@ -402,27 +400,44 @@ async function splitSeats({ seat, parts }) {
   return { seat: original.id, parts: created };
 }
 
-// C-1 (2026-10-11): after a run ends, look at its expert's session. Two nodes, each fires at most once:
-// the session's text first passing 60000 characters, or first passing half the backend context. Each
-// fires one hand-off run (owner 'handoff', its own concurrency slot). The node event is recorded before
-// the run is dispatched, so the hand-off run's own ending does not re-trigger it.
-function maybeWriteHandoff(result) {
-  if (!result?.seat || result.state !== 'done') return;
+// C-1. Take both measurements at the end of the business task. Writing a
+// handoff (including merge/split) is not new work, even if it grows the log.
+async function maybeWriteHandoff(result) {
+  if (!result?.seat || result.state !== 'done' || result.exitCode !== 0) return;
   const row = store.seatById(result.seat);
-  if (!row || row.state === 'closed' || row.fork) return;
-  if (!row.session_file) return;
-  const pressure = sessionPressure(row.session_file);
-  if (pressure.chars > HANDOFF_NODE_LARGE_CHARS && !store.handoffNodeDone({ seat: row.id, node: 'large-60k' })) {
-    store.recordEvent({ seat: row.id, kind: 'handoff', body: 'large-60k' });
-    try { admit({ role: row.role, seat: row.id, owner: 'handoff', task: `（服务消息，不是新任务）写交接：会话已经很长，把它写成交接文档，四节标题依次是 ${handoffTitles()}。` }); }
-    catch (err) { lifeLog(`active hand-off large-60k (${row.id}): ${err.message}`); }
-    return;
+  if (!row?.session_file || row.state !== 'done' || row.fork || row.owner === 'handoff') return;
+  const { chars, overHalf } = sessionPressure(row.session_file);
+  const nodes = [];
+  if (chars > HANDOFF_NODE_LARGE_CHARS && !store.handoffNodeDone({ seat: row.id, node: 'large-60k' })) nodes.push('large-60k');
+  if (overHalf && !store.handoffNodeDone({ seat: row.id, node: 'half-context' })) nodes.push('half-context');
+  if (!nodes.length) return;
+
+  // Use the exact run, not the seat's last report or its truncated preview.
+  // A cancelled run can return the seat to 'done' without completing the task.
+  const { opened, pending } = admit({
+    role: row.role, seat: row.id, owner: 'handoff',
+    task: `（服务消息，不是新任务）写交接：请把当前进展写成交接文档，四节标题依次是 ${handoffTitles()}。`,
+  });
+  const outcome = await pending;
+  const run = opened?.run && store.runByTask(row.id, opened.run);
+  if (outcome?.state !== 'done' || run?.state !== 'done' || !run.report_file) {
+    const state = run?.state ?? outcome?.state ?? message('无结果', 'no result');
+    throw new Error(message(`交接未完成（${state}），未标记成功`, `Handoff was not saved (${state})`));
   }
-  if (pressure.overHalf && !store.handoffNodeDone({ seat: row.id, node: 'half-context' })) {
-    store.recordEvent({ seat: row.id, kind: 'handoff', body: 'half-context' });
-    try { admit({ role: row.role, seat: row.id, owner: 'handoff', task: `（服务消息，不是新任务）写交接：会话快到这个后端的上下文上限了，把它写成交接文档，四节标题依次是 ${handoffTitles()}。` }); }
-    catch (err) { lifeLog(`active hand-off half-context (${row.id}): ${err.message}`); }
-  }
+  const body = fs.readFileSync(run.report_file, 'utf8').trim();
+  const missing = missingHandoffSections(body);
+  if (missing.length) throw new Error(message(
+    `交接报告缺少${missing.join('、')}，原报告保留在 ${run.report_file}`,
+    `Handoff is missing ${missing.join(', ')}. Original report at ${run.report_file}`,
+  ));
+
+  const dir = store.handoffDir(row.id);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${handoffStamp()}.md`);
+  fs.writeFileSync(file, body + '\n', { flag: 'wx' });
+  store.inTransaction(() => {
+    for (const node of nodes) store.recordEvent({ seat: row.id, kind: 'handoff', body: node });
+  });
 }
 
 // Background posts nobody talks to (the librarian that keeps Hwiki's AI area tidy) run on a timer

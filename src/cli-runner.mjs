@@ -56,7 +56,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { closingPromptFor, originalTask, splitClosing } from './closing.mjs';
+import { closingPromptFor, handoffTurns, originalTask, splitClosing } from './closing.mjs';
 import { commandMissing, expectedRule, missingMark, soleCommand } from './expected-traces.mjs';
 import { equivalentCost } from './pricing.mjs';
 import { LEAD_TOOLS } from './lead-tools.mjs';
@@ -248,7 +248,7 @@ function turnsOfLine(obj) {
 }
 
 // Every turn of the session log, oldest first: [{ role: 'user'|'assistant'|'tool'|'summary', text }].
-export function sessionTurns(file) {
+export function sessionTurns(file, onRecord = null) {
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
@@ -264,9 +264,17 @@ export function sessionTurns(file) {
     } catch {
       continue;
     }
+    onRecord?.(obj);
     turns.push(...turnsOfLine(obj));
   }
   return turns;
+}
+
+// Apply the same budget to C-1 scheduling and to the actual suffix selection.
+// Include the printed role labels and separators, not JSON or duplicate event echoes.
+const turnChars = (turn) => TURN_LABELS[turn.role].length + 2 + turn.text.length;
+export function sessionChars(turns) {
+  return turns.reduce((size, turn, i) => size + (i ? 2 : 0) + turnChars(turn), 0);
 }
 
 // The conversation of a session log as plain text, oldest first, a blank line between turns:
@@ -278,26 +286,32 @@ export function sessionTurns(file) {
 export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile = '' } = {}) {
   void kind;
   const turns = sessionTurns(file);
-  const blocks = turns.map((turn) => `【${TURN_LABELS[turn.role]}】${turn.text}`);
-  if (!blocks.length) return '';
-  const total = blocks.reduce((sum, block) => sum + block.length, 0) + 2 * (blocks.length - 1);
-  if (total <= budget) return blocks.join('\n\n');
-  const kept = [];
+  if (!turns.length) return '';
+  // Select the original suffix first. Filling freed space with older turns can
+  // cost more and remove the only copy of a task at the cutoff.
+  const total = sessionChars(turns);
+  let start = turns.length;
   let used = 0;
-  for (let i = blocks.length - 1; i >= 0; i -= 1) {
-    const cost = blocks[i].length + (kept.length ? 2 : 0);
+  while (start) {
+    const cost = turnChars(turns[start - 1]) + (used ? 2 : 0);
     if (used + cost > budget) break;
-    kept.unshift(blocks[i]);
     used += cost;
+    start--;
   }
-  // Not even the newest turn fits: its end is the newest thing there is.
-  if (!kept.length) {
-    kept.push(`【${TURN_LABELS[turns.at(-1).role]}】…${turns.at(-1).text.slice(-(budget - 20))}`);
-    used = kept[0].length;
+  let text;
+  if (start === turns.length) {
+    // Not even the newest turn fits. Keep its end.
+    const last = turns.at(-1);
+    text = `【${TURN_LABELS[last.role]}】…${last.text.slice(-(budget - 20))}`;
+    used = text.length;
+  } else {
+    text = handoffTurns(turns.slice(start))
+      .map((turn) => `【${TURN_LABELS[turn.role]}】${turn.text}`).join('\n\n');
   }
+  if (!start) return text;
   const left = total - used;
   const where = `完整原文在 ${file}${handoffFile ? `，交接文档在 ${handoffFile}` : ''}`;
-  return `（这段记录太长，更早的 ${left} 个字没有放进来；${where}。下面是最近的部分）\n\n${kept.join('\n\n')}`;
+  return `（这段记录太长，更早的 ${left} 个字没有放进来；${where}。下面是最近的部分）\n\n${text}`;
 }
 
 // What a fresh session is told when the seat's previous session cannot continue. The reason depends on

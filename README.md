@@ -152,6 +152,8 @@ For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `S
 
 ## Core Mechanisms
 
+Handoffs keep the recent history that fits, then remove repeated closing questions. The original log stays intact. A seat writes one handoff per threshold (over 60,000 characters of conversation or over half the context window). Crossing both at once produces one document. A failed handoff can retry after the next task.
+
 - **Continuity and forks** (`src/exec.mjs`, `src/closing.mjs`): every run records session resumption, record loading, or fresh creation. Recent records, `SPECIALIST_SEAT_HANDOFF_FILE`, and directory-change summaries accompany tasks. Contract/skill updates appear through `resume-notice.md`. A busy seat or explicit `fork` creates a parallel fork; its records rejoin the parent and it closes. Long tasks travel through `task.md` to avoid command-line limits.
 - **Asynchronous process-tree cleanup and orphan adoption** (`src/proc.mjs`): Windows uses asynchronous `taskkill /PID <pid> /T /F`; POSIX terminates process groups without blocking the event loop. Daemon restart adopts still-live recorded processes and completes normal closing.
 - **Difficulty exemptions and review gates** (`src/skill-loop.mjs`, `src/expected-traces.mjs`): five difficulties trigger refiner eligibility. `expected_traces` exempts normal outcomes such as tester finding failing code or coder finding no old references. Boundary violations, unexpected errors, and repeated retries feed evidence. Candidate `SKILL.md` reaches the configured skills repository only after human/leader `enable`. Unconfigured `hskills` allows contract-only use; `skill_loop: false` disables per-role refinement.

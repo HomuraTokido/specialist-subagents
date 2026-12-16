@@ -152,6 +152,8 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 ## 核心机制
 
+交接文本先截取最近的记录，再去除重复的收尾提问，原始记录不变。正文超过 60,000 字符或上下文用量过半时，服务为每个座位按条件各写一次交接。两项同时满足时只写一份。失败后等下次业务完成再试。
+
 - **连续性与分身**（`src/exec.mjs`、`src/closing.mjs`）：每次 run 记录续接会话、装载记录或全新对象等方式。任务附带近期记录、`SPECIALIST_SEAT_HANDOFF_FILE` 与目录变化摘要；合同 / skill 变更通过 `resume-notice.md` 增量告知。座位正忙或显式 `fork` 时派生并行分身，结束后记录归回主座位、关闭分身。超长任务经 `task.md` 透传，避开命令行长度限制。
 - **异步进程树清理与孤儿接管**（`src/proc.mjs`）：Windows 异步执行 `taskkill /PID <pid> /T /F`，POSIX 按进程组终止，不阻塞事件循环。daemon 重启后接管台账中仍存活的进程并完成统一收尾。
 - **困难豁免与审核门**（`src/skill-loop.mjs`、`src/expected-traces.mjs`）：累计 5 条困难触发 `refiner` 条件检查。`expected_traces` 豁免 `tester` 测出代码失败、`coder` 查旧引用零命中等正常岗位现象；越界、异常报错、连续重复重试进入证据账本。候选 `SKILL.md` 经人工 / 组长 `enable` 后才写入配置的 skills 仓库。未配 `hskills` 可用纯合同模式；`skill_loop: false` 关闭单岗提炼。

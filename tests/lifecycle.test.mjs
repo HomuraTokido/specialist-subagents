@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, it, after } from 'node:test';
 import { startMcp } from './lib/mcp.mjs';
 import { FAKE_SLEEPER, sleep, startService, tempDir } from './lib/sandbox.mjs';
-import { openScenario, step, t, brief } from './scenarios/driver.mjs';
+import { MODE, openScenario, step, t, brief } from './scenarios/driver.mjs';
 import os from 'node:os';
 import { sessionPressure, contextTokensFor, HANDOFF_NODE_LARGE_CHARS, CHARS_PER_TOKEN } from '../src/session-pressure.mjs';
 
@@ -223,6 +223,68 @@ await describe('lifecycle-handoff', { concurrency: false }, async () => {
 const services = [];
 afterEach(async () => {
   while (services.length) await services.pop().close();
+});
+
+describe('[C-1] daemon active hand-off', { skip: MODE !== 'fake' }, () => {
+  async function setup() {
+    const sc = await openScenario();
+    services.push(sc);
+    await sc.setBackend('codex');
+    const cwd = sc.workdir({ 'notes.txt': '事实：delta=4\n' });
+    const task = { role: 'explorer', cwd, task: '读文件：notes.txt' };
+    const first = await sc.dispatch(task);
+    await sc.answer(first);
+    const { seat } = await sc.service.waitSeat(first.seat);
+    const dir = path.join(sc.root, '.data', 'handoffs', seat.id);
+    assert.ok(seat.session_file.startsWith(sc.root + path.sep), 'use the sandbox rollout only');
+    const append = (record) => fs.appendFileSync(seat.session_file, JSON.stringify(record) + '\n');
+    const meter = (tokens) => append({ type: 'event_msg', payload: { type: 'token_count', info: {
+      model_context_window: 828400, total_token_usage: { total_tokens: 8000000 },
+      last_token_usage: { total_tokens: tokens },
+    } } });
+    async function next() {
+      await sc.answer(await sc.dispatch(task));
+      // The service admits an automatic run before it accepts the next request.
+      const done = await sc.service.waitSeat(seat.id);
+      assert.equal(done.seat.state, 'done');
+      return sc.brainSince(first.mark).filter((e) => e.phase === 'answer' && e.kind === 'handoff').length;
+    }
+    return { next, append, meter, dir, nodes: async () => {
+      const { json } = await sc.service.call('GET', '/seats/' + seat.id + '?tail=200');
+      return json.events.filter((e) => e.kind === 'handoff').map((e) => e.body).sort();
+    } };
+  }
+
+  it('combines both thresholds only after a successful save, retries on new work and never recurses', async () => {
+    const { next, append, meter, dir, nodes } = await setup();
+    append({ role: 'tool', text: 'x'.repeat(60001) });
+    meter(414201);
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
+    fs.writeFileSync(dir, 'blocks directory creation', { flag: 'wx' });
+    assert.equal(await next(), 1);
+    assert.deepEqual(await nodes(), [], 'failed persistence leaves both opportunities available');
+    fs.unlinkSync(dir);
+    assert.equal(await next(), 2, 'one retry covers both thresholds');
+    assert.deepEqual(await nodes(), ['half-context', 'large-60k']);
+    const files = fs.readdirSync(dir).filter((name) => name.endsWith('.md'));
+    assert.equal(files.length, 1);
+    assert.match(fs.readFileSync(path.join(dir, files[0]), 'utf8'), /delta=4/);
+    assert.equal(await next(), 2, 'neither threshold fires again');
+  });
+
+  it('[L-4] ignores large log echoes and cumulative usage but hands off again for a later crossing', async () => {
+    const { next, append, meter, nodes } = await setup();
+    append({ type: 'event_msg', payload: { type: 'agent_message', message: 'x'.repeat(450000) } });
+    meter(44489);
+    assert.equal(await next(), 0);
+    append({ role: 'tool', text: 'x'.repeat(60001) });
+    meter(414200);
+    assert.equal(await next(), 1);
+    assert.deepEqual(await nodes(), ['large-60k'], 'exactly half is not over half');
+    meter(414201);
+    assert.equal(await next(), 2);
+    assert.deepEqual(await nodes(), ['half-context', 'large-60k']);
+  });
 });
 
 describe('[L-2] every retirement leaves a close event', () => {
