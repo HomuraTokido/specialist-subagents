@@ -1415,7 +1415,8 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
       // git, and name the follow-up a role declares (the daemon admits it like any other request).
       let followUp = null;
       let baseline = seenNow;
-      if (state === 'done' && workDir.named && !killed()) {
+      // Summarising an existing task never authorizes repository work.
+      if (!writingHandoff && state === 'done' && workDir.named && !killed()) {
         if (spec.commit_after_run) {
           if (spec.sync_remote) removeConflictCopies(workDir.dir);
           if (spec.move_plan) {
@@ -1576,7 +1577,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           // continues its session and no change note applies (directory logic off for domain seats).
           // A fork (C-3) continues a copy of the expert's pi session; for any other backend it gets no
           // session and is handed the expert's records (forkSessionCopy says why).
-          if (spec.sync_remote && workDir.named && !workDir.domain) {
+          if (!writingHandoff && spec.sync_remote && workDir.named && !workDir.domain) {
             // Before the state is taken, so what the other machines pushed shows up in the change note.
             const pulled = await pullBeforeRun(workDir.dir, spec.commit_lock ?? null);
             if (pulled.event) recordQuietly(seat, 'sync', pulled.event);

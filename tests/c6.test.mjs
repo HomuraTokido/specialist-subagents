@@ -100,6 +100,33 @@ await describe('cost', { concurrency: false }, async () => {
 const usage = (input, cached, output, cost, label) =>
   `本次用量：输入 ${input} token（另有缓存命中 ${cached}），输出 ${output} token${cost === null ? '' : `，约 $${cost}`}（${label}）`;
 
+it('unverified Codex usage preserves verdicts without diluting cost per accepted run', async () => {
+  const ctx = await loadStore();
+  try {
+    const store = ctx.store;
+    const seat = store.openSeat({ role: 'explorer' }).seat;
+    const accept = body => {
+      const add = (kind, body) => store.recordEvent({ seat, kind, body });
+      add('task', 'review');
+      add('usage', body);
+      add('exit', '0');
+      add('verdict', 'accepted');
+    };
+    const label = 'openai-codex/gpt-6.1-sol';
+    accept('无法核实 Codex 会话用量变化，本单不计入统计（' + label + '）。');
+    const report = () => store.costReportText({}, 'zh');
+    assert.doesNotMatch(report(), /每采用一单 \$0\.0000/);
+    accept(usage(1000000, 0, 0, null, label));
+    assert.match(report(), /采用 2.*1 单用量未知.*每采用一单 \$2\.0000/);
+    accept(usage(0, 0, 0, null, label));
+    assert.match(report(), /采用 3.*1 单用量未知.*每采用一单 \$1\.0000/);
+    accept('本次用量：无法核实 Codex 的会话增量，本单不计入用量统计。');
+    assert.equal(store.costRuns().at(-1).usageUnknown, true);
+    accept('Codex usage change could not be verified. This run is excluded from usage totals (' + label + ').');
+    assert.match(store.costReportText({}, 'en'), /accepted 4.*2 run\(s\) with unknown usage.*per accepted: \$1\.0000/);
+  } finally { ctx.cleanup(); }
+});
+
 describe('costRuns and costReportText', () => {
   let env;
   let store;

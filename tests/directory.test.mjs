@@ -11,6 +11,7 @@ import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { FAKE_SLEEPER, sleep, startService, tempDir } from './lib/sandbox.mjs';
 import { loadStore } from './lib/store.mjs';
+import { MODE, openScenario } from './scenarios/driver.mjs';
 
 const services = [];
 const scratches = [];
@@ -133,6 +134,38 @@ describe('sync_remote', () => {
     return { top, dir, git, other, otherGit, remoteLog };
   }
   const syncEvents = (shown) => shown.events.filter((ev) => ev.kind === 'sync').map((ev) => ev.body).join('\n');
+
+  it('[K-4] writing a hand-off leaves local edits and the remote alone', { skip: MODE !== 'fake' }, async () => {
+    const { git, dir, other, otherGit, remoteLog } = makeSynced();
+    const sc = await openScenario({ hskills: true });
+    try {
+      await sc.setBackend('codex');
+      const seed = async (cwd) => {
+        const reply = await sc.dispatch({ role: 'librarian', cwd, task: '读文件：a.txt' });
+        await sc.answer(reply);
+        return reply.seat;
+      };
+      const from = await seed(dir);
+      const into = await seed(makeRepo().dir);
+      fs.writeFileSync(path.join(other, 'sub', 'upstream.md'), 'upstream\n');
+      otherGit('add', '-A');
+      otherGit('commit', '-q', '-m', 'other machine');
+      otherGit('push', '-q');
+      fs.writeFileSync(path.join(dir, 'local.md'), 'draft\n');
+      const head = git('rev-parse', 'HEAD');
+      const remote = remoteLog();
+      const dirty = git('status', '--porcelain');
+      const before = (await sc.seat(from)).events.at(-1).seq;
+      await sc.tool('seat_merge', { from, into });
+      const events = (await sc.seat(from)).events.filter(e => e.seq > before);
+      assert.deepEqual(events.filter(e => ['sync', 'move', 'commit', 'follow'].includes(e.kind)), []);
+      assert.equal(git('rev-parse', 'HEAD'), head);
+      assert.equal(remoteLog(), remote);
+      assert.equal(git('status', '--porcelain'), dirty);
+      assert.equal(fs.readFileSync(path.join(dir, 'local.md'), 'utf8'), 'draft\n');
+      assert.equal(fs.existsSync(path.join(dir, 'upstream.md')), false);
+    } finally { await sc.close(); }
+  });
 
   it('[K-4] merges what the other machine pushed before the run and pushes its own commit after', async () => {
     const { top, git, dir, other, otherGit, remoteLog } = makeSynced();

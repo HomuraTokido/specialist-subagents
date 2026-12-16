@@ -1020,6 +1020,14 @@ export function costRuns({ since = null } = {}, lang = language()) {
     if (row.kind === 'usage') {
       const usage = USAGE_RE_ZH.exec(body) ?? USAGE_RE_EN.exec(body);
       const model = MODEL_RE.exec(body);
+      // Older ledgers may omit the model on an unverified Codex delta.
+      // Preserve the run for verdict coverage without manufacturing a zero.
+      if (!usage && /无法核实 Codex|Codex usage change could not be verified/.test(body)) {
+        run.usageUnknown = true;
+        run.model = model?.[1] ?? null;
+        run.input = run.cacheRead = run.output = run.real = run.equivalent = null;
+        continue;
+      }
       if (usage) {
         run.input = Number(usage[1]);
         run.cacheRead = Number(usage[2]);
@@ -1059,11 +1067,17 @@ export function costReportText({ since = null } = {}, lang = language()) {
       ? message('没跑起来', 'failed to start', lang)
       : message('模型未知', 'unknown model', lang);
     const key = `${run.role} · ${run.model ?? unknownModel}`;
-    const g = groups.get(key) ?? { key, runs: 0, failed: 0, accepted: 0, revised: 0, rejected: 0, unjudged: 0, real: 0, equivalent: 0, unpriced: 0 };
+    const g = groups.get(key) ?? { key, runs: 0, failed: 0, accepted: 0, revised: 0, rejected: 0, unjudged: 0, real: 0, equivalent: 0, unpriced: 0, unknown: 0, knownAccepted: 0 };
     g.runs += 1;
     if (run.exit !== null && run.exit !== '0') g.failed += 1;
     if (run.verdict && g[run.verdict] !== undefined) g[run.verdict] += 1;
     else g.unjudged += 1;
+    if (run.usageUnknown) {
+      g.unknown += 1;
+      groups.set(key, g);
+      continue;
+    }
+    if (run.verdict === 'accepted') g.knownAccepted += 1;
     g.real += run.real;
     if (run.equivalent !== null) g.equivalent += run.equivalent;
     else if (!run.real && run.model) g.unpriced += 1;
@@ -1072,16 +1086,18 @@ export function costReportText({ since = null } = {}, lang = language()) {
   const money = (x) => `$${x.toFixed(4)}`;
   const lines = [
     message(
-      `每成功一单花多少钱（${since ? `${since} 以来` : '全部记录'}，${runs.length} 单）。真实花费是按量付费实际扣的钱；订阅折合是同样的 token 按 API 标价算，订阅本身不按单扣钱。「每采用一单」= 这一组全部花费 ÷ 直接采用的单数，没被采用的单子的钱也算进去。`,
-      `Cost per accepted run (${since ? `since ${since}` : 'all records'}, ${runs.length} run(s)). Real spend is pay-as-you-go API billing; API-equivalent estimates subscription token usage at list rates. "Per accepted" = total group cost / accepted runs (including unaccepted runs).`,
+      `每成功一单花多少钱（${since ? `${since} 以来` : '全部记录'}，${runs.length} 单）。真实花费是按量付费实际扣的钱；订阅折合是同样的 token 按 API 标价算，订阅本身不按单扣钱。「每采用一单」= 这一组可核实的花费（含未采用的单）÷ 用量可核实且直接采用的单数。`,
+      `Cost per accepted run (${since ? `since ${since}` : 'all records'}, ${runs.length} run(s)). Real spend is pay-as-you-go API billing; API-equivalent estimates subscription token usage at list rates. "Per accepted" = known cost (including unaccepted runs) / accepted runs with known usage.`,
       lang,
     ),
   ];
   for (const g of [...groups.values()].sort((a, b) => b.runs - a.runs)) {
     const spent = g.real + g.equivalent;
-    const perAccepted = g.accepted
-      ? money(spent / g.accepted)
-      : message('还没有采用的单子，算不出', 'no accepted runs yet', lang);
+    const perAccepted = g.knownAccepted
+      ? money(spent / g.knownAccepted)
+      : g.accepted
+        ? message('已采用的单用量均未知，算不出', 'usage unknown for all accepted runs', lang)
+        : message('还没有采用的单子，算不出', 'no accepted runs yet', lang);
     const judged = message(
       `采用 ${g.accepted}、改过 ${g.revised}、退回 ${g.rejected}、未验收 ${g.unjudged}`,
       `accepted ${g.accepted}, revised ${g.revised}, rejected ${g.rejected}, unjudged ${g.unjudged}`,
@@ -1090,6 +1106,7 @@ export function costReportText({ since = null } = {}, lang = language()) {
     const paid = [
       g.real ? message(`真实花费 ${money(g.real)}`, `real ${money(g.real)}`, lang) : '',
       g.equivalent ? message(`订阅折合 ${money(g.equivalent)}`, `API-equiv ${money(g.equivalent)}`, lang) : '',
+      g.unknown ? message(`${g.unknown} 单用量未知，未计入成本`, `${g.unknown} run(s) with unknown usage excluded from costs`, lang) : '',
       g.unpriced ? message(`${g.unpriced} 单的模型没有标价，未折合`, `${g.unpriced} run(s) unpriced`, lang) : '',
     ].filter(Boolean).join(message('，', ', ', lang)) || message('没有记到花费', 'no cost recorded', lang);
     const failedNote = g.failed ? message(`；其中 ${g.failed} 单运行失败`, `; ${g.failed} failed`, lang) : '';
@@ -1862,7 +1879,7 @@ function peerHandoffs(expert, limit = 5) {
 // The session logs and reports of its newest `limit` runs (a continued session is one file, listed once
 // under its newest run), the session the seat row still names (a ledger from before the runs table has no
 // run rows for it), and the hand-off documents, newest first. Missing files are left out: a path the
-// expert cannot open is worse than no path. `handoff` is the newest hand-off document, or ''.
+// expert cannot open is worse than no path. `handoff` is the newest own recovery summary, or ''.
 export function expertRecords(expert, { limit = 10 } = {}) {
   const entries = [];
   const seen = new Set();
@@ -1902,11 +1919,17 @@ export function expertRecords(expert, { limit = 10 } = {}) {
   }
   // Merge/split documents travel through the one-time marker. Keep listing
   // their paths, but never replay one as the seat's own recovery summary.
-  const latest = handoffs[0] && path.resolve(handoffs[0]);
-  const received = latest && (held?.pending_handoff || conn().prepare(
+  if (!handoffs.length) return { entries, handoff: '' };
+  let pending = null;
+  if (held?.pending_handoff) {
+    try { pending = JSON.parse(held.pending_handoff)?.file; }
+    catch { return { entries, handoff: '' }; }
+  }
+  const received = conn().prepare(
     "SELECT 1 FROM events WHERE seat=? AND kind='handoff' AND instr(body, ?) > 0 LIMIT 1"
-  ).get(expert, latest));
-  return { entries, handoff: latest && !received ? latest : '' };
+  );
+  const handoff = handoffs.find(file => file !== pending && !received.get(expert, file));
+  return { entries, handoff: handoff ?? '' };
 }
 
 // Several writes as one commit (2026-10-11). Every ledger write is its own commit otherwise, and a run

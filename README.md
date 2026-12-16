@@ -128,7 +128,7 @@ Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `Mapl
 
 Before dispatch, `src/presets.mjs` combines `.data/backend-health.sqlite` (read-only legacy `.data/backend-health.json` compatibility when absent) with the latest local Codex rollout 5-hour/weekly quota readings. Authentication/subscription restrictions cool for **30 minutes**; exhausted quota until a known reset (**15-minute fallback** if unknown); startup failures for **5 minutes**. High pressure moves Codex later; explicit user pinning preserves its high-pressure preference unless full or cooling.
 
-Codex usage includes the change in thread totals for this run, including the closing request. An unverifiable change is reported as unknown. The service identifies five-hour and weekly quotas by their reported duration and omits missing windows.
+Codex usage includes the change in thread totals for this run, including the closing request. An unverifiable change is reported as unknown. The service identifies five-hour and weekly quotas by their reported duration and omits missing windows. Runs with unknown usage still count toward review coverage. The cost report lists them separately and excludes them from both cost totals and the accepted-run denominator.
 
 Existing `.data/presets.json` overrides take precedence over repository `presets.json`; check local overrides when an updated default appears unchanged.
 
@@ -203,7 +203,7 @@ The pool counts open directory and domain experts that received work in the last
 
 A finished one-shot seat or a refiner whose review has ended leaves the roster automatically. The service also checks for unused empty seats after 24 hours and retired roles. Running tasks, backlog items, pending hand-offs and pending reviews keep seats open. Inactivity alone does not retire a regular expert. Archived results, reports and verdicts remain accessible by run ID.
 
-When an expert writes a hand-off, the service supplies its expertise, unfinished work, a bounded excerpt of the last successful task report and the corresponding review when available. No access to files outside the project is required. Incomplete hand-offs leave the source seat open. If the next backend cannot load the whole session, a saved hand-off can fill part of the existing history budget.
+When an expert writes a hand-off, the service supplies its expertise, unfinished work, a bounded excerpt of the last successful task report and the corresponding review when available. No access to files outside the project is required. Incomplete hand-offs leave the source seat open. If the next backend cannot load the whole session, a saved hand-off can fill part of the existing history budget. Writing a hand-off skips Git sync, automatic commits and move plans. One-time merge or split documents never replace the receiving seat’s own recovery summary.
 
 ## HTTP Routes, Configuration, and Watchdog
 

@@ -211,6 +211,34 @@ describe('reconcileRunning', () => {
 });
 
 await describe('views', { concurrency: false }, async () => {
+it('merge documents never hide the latest own summary, pending or consumed', async () => {
+  const ctx = await loadStore();
+  try {
+    const store = ctx.store;
+    const seat = store.openSeat({ role: 'explorer' }).seat;
+    const dir = store.handoffDir(seat);
+    fs.mkdirSync(dir, { recursive: true });
+    const write = name => {
+      const file = path.join(dir, name + '.md');
+      fs.writeFileSync(file, name);
+      return file;
+    };
+    write('01');
+    const own = write('02');
+    for (const name of ['03', '04']) {
+      const file = write(name);
+      store.setPendingHandoff({ seat, file, from: 'other' });
+      assert.equal(store.expertRecords(seat).handoff, own);
+      assert.equal(store.takePendingHandoff(seat).file, file);
+      store.recordEvent({ seat, kind: 'handoff', body: 'Received (' + file + ')' });
+      assert.equal(store.expertRecords(seat).handoff, own);
+    }
+    const latest = write('05');
+    assert.equal(store.expertRecords(seat).handoff, latest);
+    assert.equal(store.expertRecords(seat).entries.filter(e => e.kind === 'handoff').length, 5);
+  } finally { ctx.cleanup(); }
+});
+
 it('[L-2][H-4] retire only abandoned seats and keep dormant experts addressable', async () => {
   const ctx = await loadStore();
   const store = ctx.store;
