@@ -1289,7 +1289,11 @@ async function runAntigravityBackend(backend, ctx) {
     usage,
     expertise: closing.expertise,
     backlog: closing.backlog,
-    label: message(`${label}，订阅额度（${equivalent === null ? `${backend.model} 不在 src/pricing.mjs 的价格表里，没有折合` : `按 API 价折合 $${equivalent.toFixed(4)}`}）`, `${label}, subscription usage (${equivalent === null ? `${backend.model} has no price in src/pricing.mjs; no equivalent cost` : `API-equivalent $${equivalent.toFixed(4)}`})`),
+    // agy can also use an API key. Its model name does not identify the billing method.
+    label: equivalent === null ? label : message(
+      `${label}（按 API 价折合 $${equivalent.toFixed(4)}）`,
+      `${label} (API-equivalent $${equivalent.toFixed(4)})`,
+    ),
     difficulties: run.toolErrors
       .map((step) => ({
         kind: 'error',
@@ -1440,6 +1444,7 @@ async function takeOver({ opts, ctx, plan, roles, preamble, outcome, changes, sn
   const tried = [];
   for (const next of TAKEOVER_ORDER.map((kind) => plan.chain.find((b) => b.kind === kind)).filter(Boolean)) {
     const note = roles[opts.role]?.backend_notes?.[next.kind]?.trim() || '';
+    reportAttempt(plan, next);
     const takeoverCtx = {
       ...ctx,
       previous: null,
@@ -1507,6 +1512,12 @@ async function takeOver({ opts, ctx, plan, roles, preamble, outcome, changes, sn
 
 // How the run's session was loaded (C-1), kept where the last-resort handler at the bottom can reach it.
 let loadMode = null;
+
+// Report the index only. The parent already has the trusted plan. A daemon restart
+// may close the channel while the seat is still working, which must not stop it.
+function reportAttempt(plan, backend) {
+  if (process.connected) process.send({ type: 'backend_attempt', index: plan.chain.indexOf(backend) }, () => {});
+}
 
 async function main() {
   const opts = parseArgv(process.argv.slice(2));
@@ -1580,7 +1591,10 @@ async function main() {
   const settings = loadSettings(ROOT, Object.keys(roles));
   // C-4: where each backend compacts, for this role: its own setting in roles.json, else the default.
   ctx.compact = Object.fromEntries(KINDS.map((kind) => [kind, compactFor(settings, roles[opts.role], kind)]));
-  const plan = planFor(opts.role, settings, readChoice(ROOT), { network: opts.network, backends: roles[opts.role]?.backends ?? null, health: readBackendHealth(ROOT) });
+  // Use the daemon's admission decision. Standalone invocations compute their own.
+  const admitted = process.env.SPECIALIST_SEAT_PLAN;
+  delete process.env.SPECIALIST_SEAT_PLAN;
+  const plan = admitted ? JSON.parse(admitted) : planFor(opts.role, settings, readChoice(ROOT), { network: opts.network, backends: roles[opts.role]?.backends ?? null, health: readBackendHealth(ROOT) });
   const reasons = [...plan.notes];
   const failures = [];
   // A finished main task is written down before the closing question is asked, so a backend that dies
@@ -1602,6 +1616,7 @@ async function main() {
   // been opened before the note was written, so the note would never reach it otherwise.
   const baseResumePrompt = ctx.resumePrompt;
   for (const backend of plan.chain) {
+    reportAttempt(plan, backend);
     const note = roles[opts.role]?.backend_notes?.[backend.kind]?.trim() || '';
     ctx.resumePrompt = withBackendNote(note, baseResumePrompt);
     // pi's session files are the ones sessionKind() calls 'pi'; DeepSeek is the backend that continues them.

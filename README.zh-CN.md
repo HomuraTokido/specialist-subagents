@@ -140,6 +140,8 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 `src/mcp-stdio.mjs` 不自持状态；握手时读取 [dispatch/team-leader.md](./dispatch/team-leader.md) 作为 MCP `instructions`。`dispatch_guide` 按需提供总纲或单岗指南。公开工具名、CLI 名与 `seat-coder-16` 等标识保持稳定；座位表示持久 specialist 身份。
 
+`seat_start.initial_route` 显示派单时首选的后端、模型、档位和推理强度。使用该单的 `run` 调用 `task_result` 或 `task_wait`，核对实际尝试的顺序和最终用量报告。自行选择模型的程序返回 `initial_route: null`。
+
 | 分组 | 工具 | 用途 |
 | --- | --- | --- |
 | 派单与结果（4） | `seat_start`、`task_wait`、`task_result`、`task_cancel` | `seat_start` 立即返回座位号与 run 号，接受 `cwd`、`domain`、`topic`、点名 `seat` 与 `fork: "context" \| "fresh"`。`task_wait` 阻塞等报告；`task_result` 取结果；`task_cancel` 终止进程树，保留座位与台账。 |

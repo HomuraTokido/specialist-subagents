@@ -187,6 +187,7 @@ describe('daemon + MCP shell + one dispatch', () => {
     const reply = JSON.parse(started.text);
     assert.equal(reply.state, 'running');
     assert.equal(reply.reused, false);
+    assert.deepEqual(reply.initial_route, { backend: 'codex', model: 'gpt-6.1-sol', level: 'standard', effort: 'medium' });
     seatId = reply.seat;
     assert.match(seatId, /^seat-coder-\d+$/);
 
@@ -314,6 +315,8 @@ describe('daemon + MCP shell + one dispatch', () => {
     assert.equal(waited.isError, false, waited.text);
     assert.match(waited.text, /^Run #\d+ ended/);
     assert.match(waited.text, /Task:.*TASK-TWO/);
+    const current = await service.call('GET', `/run?seat=${reply.seat}&run=${reply.run}`);
+    assert.deepEqual(current.json.run.attempts, ['codex/gpt-6.1-sol@medium'], 'exclude previous runs of this seat');
     // The fourth cumulative snapshot minus the second, including closing exactly once.
     assert.match(waited.text, /input 1600 tokens \(cache hit 400\), output 100 tokens/);
     assert.match(waited.text, /FAKE-CODEX-ANSWER/);
@@ -358,12 +361,26 @@ describe('daemon + MCP shell + one dispatch', () => {
     const other = tempDir('ssa-work-');
     try {
       const reply = JSON.parse((await mcp.tool('seat_start', { role: 'tester', task: 'grok first', cwd: other })).text);
+      assert.equal(reply.initial_route.backend, 'grok');
       const shown = await service.waitSeat(reply.seat);
       assert.equal(shown.seat.state, 'done', service.log());
       const usage = shown.events.find((event) => event.kind === 'usage').body;
       assert.match(usage, /openai-codex\/gpt-6\.1-sol/);
       assert.match(usage, /Selected Grok/);
       assert.match(usage, /grok did not start \(Grok CLI not found\)/);
+      const final = await mcp.tool('task_result', { run: reply.run });
+      assert.equal(final.isError, false, final.text);
+      assert.match(final.text, /Backend attempts: grok\/.* → codex\/gpt-6\.1-sol/);
+      assert.match(final.text, /Usage:.*openai-codex\/gpt-6\.1-sol/);
+      const chinese = startMcp(service, { SPECIALIST_SUBAGENTS_LANG: 'zh' });
+      try {
+        const translated = await chinese.tool('task_result', { run: reply.run });
+        assert.match(translated.text, /后端尝试顺序：grok\/.* → codex\/gpt-6\.1-sol/);
+        assert.match(translated.text, /用量：.*openai-codex/);
+        assert.doesNotMatch(translated.text, /用量：(本次用量：|Usage:)/);
+      } finally {
+        await chinese.close();
+      }
     } finally {
       fs.rmSync(other, { recursive: true, force: true });
     }
@@ -374,6 +391,7 @@ describe('daemon + MCP shell + one dispatch', () => {
     const other = tempDir('ssa-work-');
     try {
       const heavy = JSON.parse((await mcp.tool('seat_start', { role: 'tester', task: 'heavy one', cwd: other })).text);
+      assert.deepEqual(heavy.initial_route, { backend: 'codex', model: 'gpt-6.1-sol', level: 'max', effort: 'xhigh' });
       const heavyShown = await service.waitSeat(heavy.seat);
       assert.equal(heavyShown.seat.state, 'done', service.log());
       const heavyUsage = heavyShown.events.find((event) => event.kind === 'usage').body;
@@ -383,6 +401,7 @@ describe('daemon + MCP shell + one dispatch', () => {
       assert.ok(readCalls().at(-1).args.includes('model_reasoning_effort="xhigh"'), 'the effort reaches codex as a config override');
 
       const light = JSON.parse((await mcp.tool('seat_start', { role: 'handyman', task: 'stays light', cwd: other })).text);
+      assert.equal(light.initial_route.level, 'standard');
       const lightShown = await service.waitSeat(light.seat);
       assert.equal(lightShown.seat.state, 'done', service.log());
       const lightUsage = lightShown.events.find((event) => event.kind === 'usage').body;
@@ -435,6 +454,7 @@ describe('task_wait / task_result', () => {
 
   it('[O-5] waits for a run to end and hands back its result, the report taken from the output when the runner left none', async () => {
     const started = JSON.parse((await mcp.tool('seat_start', { role: 'explorer', task: 'finish-after:1500', cwd: workdir })).text);
+    assert.equal(started.initial_route, null, 'a custom runner chooses its own backend');
     assert.ok(Number.isSafeInteger(started.run) && started.run > 0, 'dispatch returns the admitted task event id');
     const t0 = Date.now();
     const waited = await mcp.tool('task_wait', { seat: started.seat, run: started.run, timeout_seconds: 20 });

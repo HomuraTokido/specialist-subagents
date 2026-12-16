@@ -2297,6 +2297,7 @@ export function runSummary({ seat = null, run = null, budget = REPORT_BUDGET_DEF
       ended,
       status,
       latest: isLatest,
+      attempts: events.filter(e => e.kind === 'backend_attempt').map(e => e.body),
       usage: lastOf('usage')?.body ?? null,
       verdict,
       backlog: backlog ? backlog.slice(0, 1500) : null,
@@ -2527,7 +2528,7 @@ export function wallView({ recent = WALL_RECENT_RUNS, role = null, lang = langua
 // service is the one caller that may use them. `skill` (2026-10-01) is a run's record of which skill
 // version it carried (I4); a hand-written one would tie a difficulty to a version the run never saw.
 // `contract` (2026-10-01) is the same record for the role contract.
-export const RESERVED_EVENT_KINDS = ['task', 'usage', 'exit', 'verdict', 'runner', 'stdout', 'stderr', 'error', 'skill', 'contract'];
+export const RESERVED_EVENT_KINDS = ['task', 'usage', 'exit', 'verdict', 'runner', 'stdout', 'stderr', 'error', 'skill', 'contract', 'backend_attempt'];
 
 export function recordEvent({ seat, kind, body = null } = {}) {
   if (!kind) throw new Error('recordEvent: kind is required');

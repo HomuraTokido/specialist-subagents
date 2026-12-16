@@ -153,6 +153,18 @@ function dispatchCaller(callerSeat, input) {
   return caller;
 }
 
+// Freeze one routing decision per run. Other executables select their own backends.
+function dispatchPlan(role) {
+  const spec = store.roleSpec(role);
+  const args = spec?.spawn?.args;
+  if (args?.[0] !== 'src/cli-runner.mjs') return null;
+  return planFor(role, loadSettings(ROOT, roleNames()), readChoice(ROOT), {
+    network: args.includes('--network'),
+    backends: spec.backends ?? null,
+    health: readBackendHealth(ROOT),
+  });
+}
+
 // Admission control for both spawn routes: refuse over the limit, otherwise hand back the seat id
 // (available synchronously) and the run's promise.
 function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null }) {
@@ -167,11 +179,13 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     err.payload = { error: err.message, limit, running };
     throw err;
   }
+  const plan = dispatchPlan(role);
   let seat = null;
   let opened = null;
   inFlight += 1;
   const pending = runPost({
     role,
+    plan,
     task,
     owner,
     parent,
@@ -187,7 +201,7 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     },
   });
   track(pending);
-  return { seat, opened, pending };
+  return { seat, opened, pending, first: plan?.chain[0] };
 }
 
 // What the daemon does with a run it counted in inFlight, whether it spawned it (admit) or adopted it
@@ -958,7 +972,7 @@ export async function route(req, res) {
       input.parent = caller.id;
       input.owner = input.owner || caller.name || caller.id;
     }
-    const { seat, opened } = await withSeat(admit(input));
+    const { seat, opened, first } = await withSeat(admit(input));
     // Said in words, because the caller is a model (E-3, 2026-10-11): which expert took the task (name
     // and seat id), how many times it has been here, and why it was chosen — named by the caller,
     // the same directory, the same field, newly opened, or a one-shot with no directory.
@@ -1035,7 +1049,13 @@ export async function route(req, res) {
         lang,
       );
     }
-    return send(res, 200, { seat, run: opened?.run ?? null, name: opened?.name ?? null, reused: Boolean(opened?.reused), ...(opened?.fork ? { fork: true, expert: opened.expert, ...(opened.fresh ? { fresh: true } : {}) } : {}), state: 'running', note });
+    return send(res, 200, {
+      seat, run: opened?.run ?? null,
+      initial_route: first ? { backend: first.kind, model: first.model, level: first.level, effort: first.effort ?? null } : null,
+      name: opened?.name ?? null, reused: Boolean(opened?.reused),
+      ...(opened?.fork ? { fork: true, expert: opened.expert, ...(opened.fresh ? { fresh: true } : {}) } : {}),
+      state: 'running', note,
+    });
   }
   if (method === 'POST' && routePath === '/memory/write') {
     const input = await readBody(req);

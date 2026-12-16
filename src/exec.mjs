@@ -1091,7 +1091,7 @@ function describeAdoption(seat) {
 // With `adopt: { seat }` no runtime is spawned: the seat's runtime was started by an earlier daemon
 // and is still alive (or has just exited unseen). This run then watches its pid and, when it is gone,
 // does the same post-processing a normal exit gets, from the result file the runner left.
-export function runPost({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: namedSeat = null, fork = null, runner = null, onOpen = null, adopt = null } = {}) {
+export function runPost({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: namedSeat = null, fork = null, plan = null, runner = null, onOpen = null, adopt = null } = {}) {
   let opened;
   let workDir;
   let adopted = null;
@@ -1876,6 +1876,7 @@ export function runPost({ role, task, owner = null, parent = null, cwd = null, d
               // R-6: the seat id itself; cli-runner hands it to the backends it starts, and the MCP
               // bridge a backend starts reports it with a dispatch so the daemon knows who asks.
               SPECIALIST_SEAT_ID: seat,
+              SPECIALIST_SEAT_PLAN: plan ? JSON.stringify(plan) : '',
               SPECIALIST_SEAT_SESSION_FILE: sessionFile ?? '',
               // C-1 / C-5: the newest hand-off document of the expert ('' when it has none).
               SPECIALIST_SEAT_HANDOFF_FILE: handoffFile,
@@ -1900,7 +1901,7 @@ export function runPost({ role, task, owner = null, parent = null, cwd = null, d
             // take the runner's grandchildren with it. Never on Windows, where `detached` opens a console
             // window and changes the child's lifetime; taskkill /T walks the tree there.
             detached: process.platform !== 'win32',
-            stdio: [stdinFd, stdoutFd, stderrFd],
+            stdio: plan ? [stdinFd, stdoutFd, stderrFd, 'ipc'] : [stdinFd, stdoutFd, stderrFd],
           });
         } catch (err) {
           try {
@@ -1913,6 +1914,12 @@ export function runPost({ role, task, owner = null, parent = null, cwd = null, d
           return;
         }
 
+        if (plan) child.on('message', (msg) => {
+          if (settled || msg?.type !== 'backend_attempt' || !Number.isInteger(msg.index)) return;
+          const step = plan.chain[msg.index];
+          if (!step) return;
+          recordQuietly(seat, 'backend_attempt', `${step.kind}/${step.model}${step.effort ? '@' + step.effort : ''}`);
+        });
         run.pid = child.pid ?? null;
         if (run.pid !== null) armTimeout(timeoutMinutes(spec) * 60000);
 

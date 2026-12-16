@@ -140,6 +140,8 @@ For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `S
 
 `src/mcp-stdio.mjs` owns no persistent state. At handshake it reads [dispatch/team-leader.md](./dispatch/team-leader.md) as MCP `instructions`; `dispatch_guide` serves the main or role-specific guide on demand. Public tool/CLI names and IDs such as `seat-coder-16` remain stable; a seat denotes a persistent specialist identity.
 
+`seat_start.initial_route` shows the planned backend, model, tier and reasoning effort. Use the same `run` with `task_result` or `task_wait` to check the attempt order and final usage report. Programs that choose their own model return `initial_route: null`.
+
 | Group | Tools | Purpose |
 | --- | --- | --- |
 | Dispatch and results (4) | `seat_start`, `task_wait`, `task_result`, `task_cancel` | `seat_start` returns seat/run IDs immediately; accepts `cwd`, `domain`, `topic`, named `seat`, and `fork: "context" \| "fresh"`. `task_wait` blocks for the report; `task_result` retrieves it. `task_cancel` ends the process tree, keeping seat and ledger. |
