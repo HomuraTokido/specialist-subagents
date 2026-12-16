@@ -19,9 +19,20 @@ const MILLION = { input: 1e6, cacheRead: 1e6, cacheWrite: 1e6, output: 1e6 };
 
 describe('equivalentCost', () => {
   it('prices a model with a cache-write price: input + cache read + cache write + output', () => {
-    // claude-sonnet-5-5: $2 in, $0.2 cached, $10 out, $4 cache write per million.
-    close(equivalentCost('claude-sonnet-5-5', MILLION), 2 + 0.2 + 4 + 10);
+    // claude-sonnet-5-5: $2 in, $0.1 cached, $10 out, $4 cache write per million.
+    close(equivalentCost('claude-sonnet-5-5', MILLION), 2 + 0.1 + 4 + 10);
     close(equivalentCost('claude-sonnet-5-5', { cacheWrite: 500000 }), 2);
+  });
+
+  it('prices recorded model IDs without guessing floating aliases', () => {
+    close(equivalentCost('gemini-4-hydrogen-medium', { input: 1e6, cacheRead: 1e6, output: 1e6 }), 9.075);
+    close(equivalentCost('gemini-4-carbon-high', { cacheRead: 1e6 }), 0.2);
+    close(equivalentCost('gemini-4-argon-medium', { input: 1e6 }), 4);
+    close(equivalentCost('claude-opus-5-5-high', MILLION), 4 + 0.2 + 8 + 20);
+    const flash = 'gemini-3.8-flash-medium';
+    close(equivalentCost(flash, { input: 1e6, at: '2026-12-31T23:59:59Z' }), 0.75);
+    close(equivalentCost(flash, { input: 1e6, at: '2027-01-01T00:00:00Z' }), 1.5);
+    for (const id of ['opus', 'sonnet', 'gemini-4-carbon-unknown']) assert.equal(equivalentCost(id, MILLION), null);
   });
 
   it('bills cache writes at the input price for a model that lists no cache-write price', () => {

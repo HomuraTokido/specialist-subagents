@@ -141,6 +141,32 @@ describe('store.wallView', () => {
     assert.equal(difficulties.due, difficulties.classes.filter((c) => c.due).length);
   });
 
+  it('[W-1] reuses split hints until the file or the seat window changes', (t) => {
+    const file = path.join(dir, 'pressure.jsonl');
+    const seat = store.openSeat({ role: 'tester' }).seat;
+    const turn = (length) => JSON.stringify({ role: 'user', text: 'a'.repeat(length) });
+    fs.writeFileSync(file, turn(200));
+    store.rememberWindow(seat, file, 100);
+    const read = fs.readFileSync;
+    let parses = 0;
+    t.mock.method(fs, 'readFileSync', (name, ...args) => {
+      if (name === file) parses++;
+      return read(name, ...args);
+    });
+    const hint = () => store.suggestsSplit(seat, file);
+    assert.equal(hint(), true);
+    assert.equal(hint(), true);
+    assert.equal(parses, 1);
+    store.rememberWindow(seat, file, 1000);
+    assert.equal(hint(), false);
+    fs.appendFileSync(file, '\n' + turn(1800));
+    assert.equal(hint(), true);
+    fs.unlinkSync(file);
+    assert.equal(hint(), false);
+    fs.writeFileSync(file, turn(200));
+    assert.equal(hint(), false);
+  });
+
   it('[W-1] each role carries its experts: name, object, how many runs it has had, its newest run and 建议拆分', () => {
     const dirA = path.join(dir, 'object-a');
     const dirB = path.join(dir, 'object-b');

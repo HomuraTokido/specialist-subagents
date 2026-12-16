@@ -107,7 +107,7 @@ Use it standalone, or pair it optionally with [HomuraTokido/hskills](https://git
 | Role | Capability (`grant`) | Addressing | Contract |
 | --- | --- | --- | --- |
 | `explorer` | `read` | Directory (`cwd`) | Read-only investigation of call paths and change boundaries. |
-| `web_researcher` | `read`, `web` | Subject (`domain`) | Online verification and original-page extraction. |
+| `web_researcher` | `read`, `web`, `shell` | Subject (`domain`) | Online verification and original-page extraction. |
 | [`product`](./dispatch/product.md) | `read` | Directory (`cwd`) or one-shot | On request, turn a user journey into acceptance cases using only user-visible materials. |
 | `coder` | `read`, `write`, `shell` | Directory (`cwd`) | Implement the leader's fixed approach. |
 | `tester` | `read`, `shell` | Directory (`cwd`) | Independent tests; no source edits. |
@@ -134,7 +134,9 @@ Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `Mapl
 
 Before dispatch, `src/presets.mjs` combines `.data/backend-health.sqlite` (read-only legacy `.data/backend-health.json` compatibility when absent) with the latest local Codex rollout 5-hour/weekly quota readings. Authentication/subscription restrictions cool for **30 minutes**; exhausted quota until a known reset (**15-minute fallback** if unknown); startup failures for **5 minutes**. High pressure moves Codex later; explicit user pinning preserves its high-pressure preference unless full or cooling.
 
-Codex usage includes the change in thread totals for this run, including the closing request. An unverifiable change is reported as unknown. The service identifies five-hour and weekly quotas by their reported duration and omits missing windows. Runs with unknown usage still count toward review coverage. The cost report lists them separately and excludes them from both cost totals and the accepted-run denominator.
+Codex usage includes the change in thread totals for this run, including the closing request. An unverifiable change is reported as unknown. The service identifies five-hour and weekly quotas by their reported duration and omits missing windows. Runs with unknown usage still count toward review coverage.
+
+The cost report shows how many runs in each group can be priced. It divides the cost of all priced runs by the number of accepted priced runs. Missing usage or prices leave verdicts intact and contribute to neither side of that calculation. Metered estimates use the recorded amount. API equivalents use the recorded estimate or [list prices](./src/pricing.mjs) for a known model ID. Check your provider's bill for actual charges.
 
 Existing `.data/presets.json` overrides take precedence over repository `presets.json`; check local overrides when an updated default appears unchanged.
 

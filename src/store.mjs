@@ -1032,15 +1032,17 @@ export function costRuns({ since = null } = {}, lang = language()) {
         run.input = Number(usage[1]);
         run.cacheRead = Number(usage[2]);
         run.output = Number(usage[3]);
-        run.real = usage[4] ? Number(usage[4]) : 0;
+        run.hasReportedCost = usage[4] !== undefined;
+        run.real = run.hasReportedCost ? Number(usage[4]) : 0;
       }
       if (model) {
         run.model = model[1];
         const bare = model[1].split('/').pop();
         // The runner's own equivalent wins when it wrote one: it saw cache writes, the usage line does not.
         const stated = /(?:按 API 价折合 |API-equivalent )\$([\d.]+)/.exec(body);
-        if (stated) run.equivalent = Number(stated[1]);
-        else if (!usage?.[4]) run.equivalent = equivalentCost(bare, run);
+        if (usage && !run.hasReportedCost) {
+          run.equivalent = stated ? Number(stated[1]) : equivalentCost(bare, run);
+        }
       }
     } else if (row.kind === 'exit') {
       run.exit = body;
@@ -1067,27 +1069,31 @@ export function costReportText({ since = null } = {}, lang = language()) {
       ? message('没跑起来', 'failed to start', lang)
       : message('模型未知', 'unknown model', lang);
     const key = `${run.role} · ${run.model ?? unknownModel}`;
-    const g = groups.get(key) ?? { key, runs: 0, failed: 0, accepted: 0, revised: 0, rejected: 0, unjudged: 0, real: 0, equivalent: 0, unpriced: 0, unknown: 0, knownAccepted: 0 };
+    const g = groups.get(key) ?? { key, runs: 0, failed: 0, accepted: 0, revised: 0, rejected: 0, unjudged: 0, real: 0, equivalent: 0, unpriced: 0, unknown: 0, priced: 0, knownAccepted: 0 };
     g.runs += 1;
     if (run.exit !== null && run.exit !== '0') g.failed += 1;
     if (run.verdict && g[run.verdict] !== undefined) g[run.verdict] += 1;
     else g.unjudged += 1;
-    if (run.usageUnknown) {
+    groups.set(key, g);
+    if (run.usageUnknown || run.hasReportedCost === undefined) {
       g.unknown += 1;
-      groups.set(key, g);
       continue;
     }
+    // A recorded zero is priced. Missing prices must not dilute the average.
+    if (!run.hasReportedCost && run.equivalent === null) {
+      g.unpriced += 1;
+      continue;
+    }
+    g.priced += 1;
     if (run.verdict === 'accepted') g.knownAccepted += 1;
     g.real += run.real;
-    if (run.equivalent !== null) g.equivalent += run.equivalent;
-    else if (!run.real && run.model) g.unpriced += 1;
-    groups.set(key, g);
+    g.equivalent += run.equivalent ?? 0;
   }
   const money = (x) => `$${x.toFixed(4)}`;
   const lines = [
     message(
-      `每成功一单花多少钱（${since ? `${since} 以来` : '全部记录'}，${runs.length} 单）。真实花费是按量付费实际扣的钱；订阅折合是同样的 token 按 API 标价算，订阅本身不按单扣钱。「每采用一单」= 这一组可核实的花费（含未采用的单）÷ 用量可核实且直接采用的单数。`,
-      `Cost per accepted run (${since ? `since ${since}` : 'all records'}, ${runs.length} run(s)). Real spend is pay-as-you-go API billing; API-equivalent estimates subscription token usage at list rates. "Per accepted" = known cost (including unaccepted runs) / accepted runs with known usage.`,
+      `每成功一单花多少钱（${since ? `${since} 以来` : '全部记录'}，${runs.length} 单）。按量估算取自用量记录，API 标价折算按相同用量估价，实际扣费以账单为准。「每采用一单」= 本组可计价的总花费（含未采用的单）÷ 可计价且直接采用的单数。`,
+      `Cost per accepted run (${since ? `since ${since}` : 'all records'}, ${runs.length} run(s)). Metered estimates come from usage records. API equivalents use list rates. Check your bill for actual charges. Per accepted = costs of all priced runs / accepted priced runs.`,
       lang,
     ),
   ];
@@ -1096,7 +1102,7 @@ export function costReportText({ since = null } = {}, lang = language()) {
     const perAccepted = g.knownAccepted
       ? money(spent / g.knownAccepted)
       : g.accepted
-        ? message('已采用的单用量均未知，算不出', 'usage unknown for all accepted runs', lang)
+        ? message('已采用的单均缺少用量或价格，算不出', 'usage or price missing for all accepted runs', lang)
         : message('还没有采用的单子，算不出', 'no accepted runs yet', lang);
     const judged = message(
       `采用 ${g.accepted}、改过 ${g.revised}、退回 ${g.rejected}、未验收 ${g.unjudged}`,
@@ -1104,15 +1110,15 @@ export function costReportText({ since = null } = {}, lang = language()) {
       lang,
     );
     const paid = [
-      g.real ? message(`真实花费 ${money(g.real)}`, `real ${money(g.real)}`, lang) : '',
-      g.equivalent ? message(`订阅折合 ${money(g.equivalent)}`, `API-equiv ${money(g.equivalent)}`, lang) : '',
+      g.real ? message(`按量估算 ${money(g.real)}`, `metered estimate ${money(g.real)}`, lang) : '',
+      g.equivalent ? message(`API 标价折算 ${money(g.equivalent)}`, `API-equiv ${money(g.equivalent)}`, lang) : '',
       g.unknown ? message(`${g.unknown} 单用量未知，未计入成本`, `${g.unknown} run(s) with unknown usage excluded from costs`, lang) : '',
       g.unpriced ? message(`${g.unpriced} 单的模型没有标价，未折合`, `${g.unpriced} run(s) unpriced`, lang) : '',
-    ].filter(Boolean).join(message('，', ', ', lang)) || message('没有记到花费', 'no cost recorded', lang);
+    ].filter(Boolean).join(message('，', ', ', lang)) || (g.priced ? money(0) : message('没有记到花费', 'no cost recorded', lang));
     const failedNote = g.failed ? message(`；其中 ${g.failed} 单运行失败`, `; ${g.failed} failed`, lang) : '';
     lines.push(message(
-      `- ${g.key}：${g.runs} 单（${judged}${failedNote}），${paid}；每采用一单 ${perAccepted}`,
-      `- ${g.key}: ${g.runs} run(s) (${judged}${failedNote}), ${paid}; per accepted: ${perAccepted}`,
+      `- ${g.key}：${g.runs} 单（${judged}${failedNote}），${paid}；每采用一单 ${perAccepted}（可计价 ${g.priced}/${g.runs} 单）`,
+      `- ${g.key}: ${g.runs} run(s) (${judged}${failedNote}), ${paid}; per accepted: ${perAccepted} (priced ${g.priced}/${g.runs})`,
       lang,
     ));
   }
@@ -1778,8 +1784,29 @@ export function rememberWindow(seat, file, tokens) {
   }
 }
 
+// Cache only the roster flag. Automatic handoffs still inspect the live session.
+const splitHints = new Map();
+const MAX_SPLIT_HINTS = 1024;
+
 export function suggestsSplit(seat, file) {
-  return Boolean(file && sessionPressure(file, windowOverride(seat, file)).suggest);
+  if (!file) return false;
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || !stat.size) {
+    splitHints.delete(file);
+    return false;
+  }
+  const window = windowOverride(seat, file);
+  const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, window].join(':');
+  const hit = splitHints.get(file);
+  if (hit?.stamp === stamp) return hit.suggest;
+
+  const pressure = sessionPressure(file, window);
+  // An empty parse can mean the writer temporarily held the file. Retry on the next refresh.
+  if (pressure.chars || pressure.estTokens || pressure.hasCompaction) {
+    if (!hit && splitHints.size >= MAX_SPLIT_HINTS) splitHints.delete(splitHints.keys().next().value);
+    splitHints.set(file, { stamp, suggest: pressure.suggest });
+  }
+  return pressure.suggest;
 }
 
 // Count only a completed automatic hand-off for the requested threshold.
@@ -2774,6 +2801,7 @@ export function dbFile() {
 }
 
 export function close() {
+  splitHints.clear();
   if (db) {
     db.close();
     db = null;

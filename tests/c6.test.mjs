@@ -100,6 +100,28 @@ await describe('cost', { concurrency: false }, async () => {
 const usage = (input, cached, output, cost, label) =>
   `本次用量：输入 ${input} token（另有缓存命中 ${cached}），输出 ${output} token${cost === null ? '' : `，约 $${cost}`}（${label}）`;
 
+it('excludes unpriced accepted runs while preserving reported amounts and known zeroes', async () => {
+  const ctx = await loadStore();
+  try {
+    const { store } = ctx;
+    const seat = store.openSeat({ role: 'explorer' }).seat;
+    const report = () => store.costReportText({}, 'zh');
+    const accept = (cost) => {
+      for (const [kind, body] of [
+        ['task', 'review'], ['usage', usage(100, 0, 0, cost, 'acme-cli/mystery-9')],
+        ['exit', '0'], ['verdict', 'accepted'],
+      ]) store.recordEvent({ seat, kind, body });
+    };
+    accept(null);
+    assert.match(report(), /未折合.*算不出.*可计价 0\/1/);
+    assert.doesNotMatch(report(), /\$0\.0000/);
+    accept('2.0000');
+    assert.match(report(), /每采用一单 \$2\.0000.*可计价 1\/2/);
+    accept('0.0000');
+    assert.match(report(), /每采用一单 \$1\.0000.*可计价 2\/3/);
+  } finally { ctx.cleanup(); }
+});
+
 it('unverified Codex usage preserves verdicts without diluting cost per accepted run', async () => {
   const ctx = await loadStore();
   try {
@@ -229,7 +251,7 @@ describe('costRuns and costReportText', () => {
     const text = store.costReportText();
     assert.match(text, /all records, 7 run\(s\)/);
     // coder x deepseek: one run, adopted, $0.0123 real.
-    assert.match(text, /- coder · deepseek\/deepseek-flash: 1 run\(s\) \(accepted 1, revised 0, rejected 0, unjudged 0\), real \$0\.0123; per accepted: \$0\.0123/);
+    assert.match(text, /- coder · deepseek\/deepseek-flash: 1 run\(s\) \(accepted 1, revised 0, rejected 0, unjudged 0\), metered estimate \$0\.0123; per accepted: \$0\.0123/);
     // coder x codex: the stated $0.0100, revised, so nothing adopted to divide by.
     assert.match(text, /- coder · openai-codex\/gpt-5\.6-terra: 1 run\(s\) \(accepted 0, revised 1, rejected 0, unjudged 0\), API-equiv \$0\.0100; per accepted: no accepted runs yet/);
     // explorer x codex: computed $0.00264 prints as $0.0026.
@@ -239,7 +261,7 @@ describe('costRuns and costReportText', () => {
     // the failed run with no model is grouped as not started, and counted as failed.
     assert.match(text, /- tester · failed to start: 1 run\(s\) \(accepted 0, revised 0, rejected 1, unjudged 0; 1 failed\)/);
     // reused seat, both runs in one group: $0.0040 over one adopted run.
-    assert.match(text, /- handyman · deepseek\/deepseek-flash: 2 run\(s\) \(accepted 1, revised 0, rejected 0, unjudged 1\), real \$0\.0040; per accepted: \$0\.0040/);
+    assert.match(text, /- handyman · deepseek\/deepseek-flash: 2 run\(s\) \(accepted 1, revised 0, rejected 0, unjudged 1\), metered estimate \$0\.0040; per accepted: \$0\.0040/);
     assert.match(store.costReportText({}, 'zh'), /全部记录，7 单/);
   });
 

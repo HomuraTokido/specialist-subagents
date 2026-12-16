@@ -1448,7 +1448,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             const pushed = await pushAfterCommit(workDir.dir, spec.commit_lock ?? null, syncPending, seenNow?.head ?? null);
             if (pushed) recordQuietly(seat, 'sync', pushed);
           }
-        } else if (spec.grant?.some((g) => g === 'write' || g === 'shell')) {
+        } else if (!workDir.domain && spec.grant?.some((g) => g === 'write' || g === 'shell')) {
           // A seat that can write or run commands changes the directory itself (edits, its own git
           // commits). Keeping the pre-run state as the baseline showed it those edits as outside
           // changes on its next visit, and past 20 files threw away its session (2026-09-30 review).

@@ -8,8 +8,14 @@
 
 - 新增只读岗位 [Product](./dispatch/zh-CN/product.md)。按需调用，依据用户看得到的操作步骤和结果提出验收用例，由调用方决定是否采纳。
 
+### 变更
+
+- 岗位墙和名录复用未变化会话的拆分提示，文件或上下文上限改变后重新计算。
+- `web_researcher` 明示联网工具已有的 shell 能力，实际工具清单不变。
+
 ### 修复
 
+- 成本报告显示计价覆盖率。缺失价格的任务不再拉低每采用一单的成本。补充 Claude 5.5 和 Gemini 相关型号及推理档位的标价。
 - Antigravity 完成 `CHECKPOINT` 压缩后，即使上下文占用降到 50% 以下，名录也会提示拆分座位。
 
 ## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16

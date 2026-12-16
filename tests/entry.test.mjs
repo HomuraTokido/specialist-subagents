@@ -64,6 +64,7 @@ describe('daemon + MCP shell + one dispatch', () => {
     const ids = json.map((role) => role.id);
     for (const id of ['explorer', 'coder', 'tester', 'librarian', 'web_researcher']) assert.ok(ids.includes(id), id);
     assert.match(service.log(), /contract ok: coder /);
+    assert.ok(json.find((role) => role.id === 'web_researcher').grant.includes('shell'));
     const product = json.find((role) => role.id === 'product');
     assert.deepEqual(product?.grant, ['read']);
     assert.equal(product.skill_loop, false);

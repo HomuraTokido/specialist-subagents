@@ -54,18 +54,13 @@ export function offPeakCost(cost, { provider, at }) {
   return cost * priceFactor({ provider, at });
 }
 
-// What a subscription run would have cost at API list prices (USD per million tokens: uncached
-// input, cached input, output). A subscription run costs no money per run, so its real cost is 0;
-// this is the number that lets it be compared with a pay-per-token run (cost report, 2026-09-29).
-// Prices from the official pages as recorded in Hwiki openai/api-model-pricing (checked
-// 2026-09-23) and research/2026-09-23-executor-recheck.md. A model missing here gets no
-// equivalent cost rather than a guessed one.
-// A fourth number, where given, is the cache-write price: Claude Code writes its prompt cache with
-// the 1-hour TTL, billed at twice the input price. Sonnet 5.5 is $2 / $10 (Hwiki
-// anthropic/claude-sonnet-5-5-release-id-pricing-effort, same price as Sonnet 5); cache read is
-// 0.1x input as for every Claude model.
-// GPT-6.1 Sol, GPT-6 Sol and GPT-6 Astra from their developers.openai.com model pages, checked
-// 2026-10-01 (Hwiki ai-benchmarks/which-model-for-standard-and-heavy-per-cli-backend-2026-10).
+// API list-price estimates in USD per million tokens: uncached input, cached
+// input, output and (when available) cache writes. Claude Code's existing
+// convention assumes one-hour writes. Recorded amounts take precedence.
+// Google standard text and Anthropic base rates checked 2026-12-16:
+// https://aistudio.google.com/docs/pricing
+// https://platform.claude.com/docs/en/about-claude/pricing
+// The older GPT and Grok entries use the rates recorded in September/October 2026.
 export const LIST_PRICES = Object.freeze({
   'gpt-6.1-sol': [2, 0.1, 10],
   'gpt-6-sol': [2, 0.2, 10],
@@ -74,11 +69,28 @@ export const LIST_PRICES = Object.freeze({
   'gpt-5.6-luna': [0.2, 0.02, 1.2],
   'gpt-5.6-terra': [2, 0.2, 12],
   'grok-4.7': [2, 0.5, 6],
-  'claude-sonnet-5-5': [2, 0.2, 10, 4],
+  'claude-sonnet-5-5': [2, 0.1, 10, 4],
+  'claude-opus-5-5': [4, 0.2, 20, 8],
+  'gemini-4-hydrogen': [1.5, 0.075, 7.5],
+  'gemini-4-carbon': [4, 0.2, 20],
+  'gemini-4-argon': [4, 0.2, 20],
+  'gemini-3.8-flash': [0.75, 0.075, 3.75],
 });
 
-export function equivalentCost(model, { input = 0, cacheRead = 0, cacheWrite = 0, output = 0 } = {}) {
-  const price = LIST_PRICES[model];
+// Antigravity appends the reasoning effort. Strip it only from known
+// versioned model families. Bare Claude CLI aliases can change over time.
+function listPrice(model, at) {
+  if (typeof model !== 'string') return null;
+  const id = model.replace(/^(gemini-4-(?:carbon|argon|hydrogen)|gemini-3\.8-flash|claude-(?:opus|sonnet)-5-5)-(?:minimal|low|medium|high|xhigh|max)$/, '$1');
+  if (!Object.hasOwn(LIST_PRICES, id)) return null;
+  if (id === 'gemini-3.8-flash' && new Date(at).getTime() >= Date.UTC(2027, 0, 1)) {
+    return [1.5, 0.15, 7.5];
+  }
+  return LIST_PRICES[id];
+}
+
+export function equivalentCost(model, { input = 0, cacheRead = 0, cacheWrite = 0, output = 0, at = Date.now() } = {}) {
+  const price = listPrice(model, at);
   if (!price) return null;
   return (input * price[0] + cacheRead * price[1] + cacheWrite * (price[3] ?? price[0]) + output * price[2]) / 1e6;
 }

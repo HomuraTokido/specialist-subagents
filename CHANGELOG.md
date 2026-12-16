@@ -8,8 +8,14 @@
 
 - [Product](./dispatch/product.md) is a read-only role you can call on demand to turn user-visible steps into acceptance cases. The caller chooses which cases to adopt.
 
+### Changed
+
+- The roster reuses split hints for unchanged session files. A new context limit or file update refreshes the hint.
+- `web_researcher` now lists the shell access already used for web tools. The tool allowlist is unchanged.
+
 ### Fixed
 
+- Cost reports show pricing coverage and exclude unpriced runs from the cost per accepted run. Resolved Claude 5.5 and Gemini model IDs include supported reasoning variants.
 - The roster now suggests splitting an Antigravity seat after a completed `CHECKPOINT`, even when context usage drops below 50%.
 
 ## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16

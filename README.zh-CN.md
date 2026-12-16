@@ -107,7 +107,7 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 | 岗位 | 能力（`grant`） | 寻址 | 合同 |
 | --- | --- | --- | --- |
 | `explorer` | `read` | 目录（`cwd`） | 只读调查调用链与改动边界。 |
-| `web_researcher` | `read`、`web` | 领域（`domain`） | 联网查证与原页提取。 |
+| `web_researcher` | `read`、`web`、`shell` | 领域（`domain`） | 联网查证与原页提取。 |
 | [`product`](./dispatch/zh-CN/product.md) | `read` | 目录（`cwd`）或一次性 | 按需从用户看得到的材料出发，把一条使用路径写成可验证的验收用例。 |
 | `coder` | `read`、`write`、`shell` | 目录（`cwd`） | 按组长定死的改法实现。 |
 | `tester` | `read`、`shell` | 目录（`cwd`） | 独立测试，不改源码。 |
@@ -134,7 +134,9 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 派单前，`src/presets.mjs` 结合 `.data/backend-health.sqlite`（缺库时只读兼容旧 `.data/backend-health.json`）与本地 Codex rollout 最新 5 小时 / 周配额水位。认证或订阅受限冷却 **30 分钟**；配额耗尽按已知重置时间冷却，未知时兜底 **15 分钟**；启动故障冷却 **5 分钟**。高压时 Codex 后移；用户显式点名可保留高压首选，但满额或冷却时仍避让。
 
-Codex 每单按会话用量的增量记账，含收尾请求。无法核实增量时用量记为未知。五小时和周额度按报告中的周期长度区分，缺少的额度不显示。用量未知的任务保留验收记录，成本报告单列数量，不计入总花费或每采用一单的分母。
+Codex 每单按会话用量的增量记账，含收尾请求。无法核实增量时用量记为未知。五小时和周额度按报告中的周期长度区分，缺少的额度不显示。
+
+成本报告按岗位和模型显示可计价单数与总单数。每采用一单的成本等于全部可计价任务的费用除以其中直接采用的单数。用量或价格未知的任务保留验收结论，费用和分母都不计入。按量估算使用记录中的金额。API 标价折算优先采用已有折算值，缺失时按具体型号查[价目表](./src/pricing.mjs)。实际扣费以账单为准。
 
 已有 `.data/presets.json` 本机覆盖优先于仓库 `presets.json`；更新默认值后请先确认旧覆盖是否仍在生效。
 

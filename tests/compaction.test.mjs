@@ -712,13 +712,14 @@ await describe('backend-health and codex quota regressions', { concurrency: fals
       });
     });
     try {
-      await Promise.all([run('grok'), run('codex')]);
+      const writers = await Promise.allSettled([run('grok'), run('codex')]);
+      for (const writer of writers) if (writer.status === 'rejected') throw writer.reason;
       const health = readBackendHealth(root);
       assert.equal(health.grok.ok, false);
       assert.match(health.grok.reason, /401 unauthorized/);
       assert.equal(health.codex.ok, true);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });
 });
