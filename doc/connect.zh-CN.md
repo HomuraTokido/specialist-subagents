@@ -92,7 +92,7 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 
 ## 三、验证（三步，每步都有可看的输出）
 
-1. `role_list` → 期望 **8 个岗位**：`coder`、`explorer`、`tester`、`web_researcher`、`handyman`、`librarian`、`refiner`、`leader`，每个带 `grant` / `deny_intent` / `spawn`。
+1. `role_list` → 期望 **9 个岗位**：`coder`、`explorer`、`product`、`tester`、`web_researcher`、`handyman`、`librarian`、`refiner`、`leader`，每个带 `grant` / `deny_intent` / `spawn`。
 2. `seat_start` `{ "role": "coder", "task": "不要使用任何工具。只输出一行：hello from coder" }` → 期望**立刻**返回 `{ "seat": "seat-coder-N", "state": "running", "note": "…", "next": "…" }`，`note` 是一句人话，说明交给了谁。派活**不阻塞**。这里故意不带 `cwd`，所以是一次性座位；带上 `cwd` 就会交给那个目录的专家（见 doc/PRD.md 的 E-3，原 FR-2）。web_researcher 例外：它按领域认专家，带 `domain` 不带 `cwd`，见第五节。
 3. 取结果。宿主已有完成通知集成时，继续其他工作或结束本轮，由宿主在完成后通知或唤醒，再用 `task_result` 读取结果，无需另开等待。下面的等待方式只适用于没有完成通知集成的客户端。Claude Code：用 Bash 的后台运行（`run_in_background`）跑 `node <本仓库>/bin/specialist-subagents.mjs wait seat-coder-N`（`seat_start` 回复的 `next` 里有完整命令），然后去做别的；这一单结束时命令退出，宿主把输出交给你。没有后台命令的客户端：`task_wait` `{ "seat": "seat-coder-N" }`。两者的输出都以「运行 #… 结束了」开头，状态是「完成（退出码 0）」，报告里有 `hello from coder`。
 

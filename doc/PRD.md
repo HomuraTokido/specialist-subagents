@@ -182,7 +182,9 @@
 
 ### 4.7 角色与边界
 
-**R-1 角色是数据（原 FR-1）。** 角色的合同、工具白名单、后端顺序都写在 `roles.json` 和 `roles/<角色>.md`，换模型、改工具面只改数据。现有八个角色：explorer、web_researcher、coder、tester、handyman、librarian、refiner，以及 lead（R-6，2026-10-21）。验收：启动闸。
+**R-1 角色是数据（原 FR-1）。** 角色的合同、工具白名单、后端顺序都写在 `roles.json` 和 `roles/<角色>.md`，换模型、改工具面只改数据。内置九个岗位，分别为 explorer、web_researcher、product、coder、tester、handyman、librarian、refiner 和 leader（R-6）。启动时校验岗位合同和工具权限。
+
+2026-12-16，维护者决定「把 product 作为第九个内置岗位加进公开版，按需调用」。调用方可用 `seat_start` 点名 `product`。它只读用户能看到的材料，围绕一个具体使用者的目标提出可独立验证的验收用例，说明缺少哪些证据。它不读实现、不执行命令、不改文件、不再派单。用例由调用方确认，不自动成为需求。其他任务无需经过 Product。验收时从 `role_list` 查到只读授权，从 `dispatch_guide` 取得派单指南，并能按现有派单和取结果流程完成一单。
 
 2026-10-21「マスター」要求接入 Antigravity CLI（`agy`）作为第五家订阅后端，排在 DeepSeek 前面：谷歌 2026-06-18 起不再让 Gemini CLI 服务 Google AI Pro / Ultra，这一档订阅只能经 `agy` 用（它还带 Claude Opus / Sonnet 5.5，用的是谷歌那份额度）。和另外三家同一套规矩：订阅登录、按会话 id 续接、续不上按 C-1 装载、动手前失败才换下一家；提示走 stdin，不上命令行。`agy` 没有只读开关（`--mode plan` 会停在等审批），只读岗位在它上面靠合同约束，不靠沙箱，README 写明这一点。已经存下的 `.data/presets.json` 里 `order` 缺这一家时，服务把它插在 DeepSeek 前面，不因此丢掉整份设置。验收：presets、会话识别、参数拼装的聚焦用例，以及一单真实派活和一单续接。
 

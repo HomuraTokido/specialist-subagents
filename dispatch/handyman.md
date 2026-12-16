@@ -4,7 +4,7 @@ The service contract is `roles/handyman.md`. Shared rules: `dispatch_guide` with
 
 ## When to dispatch
 
-- Eliminate specialist roles first: explorer for repository facts, web_researcher for external research, coder for approved implementation, tester for independent verification, librarian for Hwiki. Use handyman only when none applies.
+- Eliminate specialist roles first: explorer for repository facts, web_researcher for external research, product for user-facing acceptance cases, coder for approved implementation, tester for independent verification, librarian for Hwiki. Use handyman only when none applies.
 - One-off small work: read a batch and report conclusions, run a command sequence, or make a small change. Dispatch only when it saves the lead's tokens.
 
 ## Required brief (do not dispatch with gaps)

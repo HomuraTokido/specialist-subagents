@@ -492,7 +492,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        role: { type: 'string', description: "A role id from role_list (coder, explorer, tester, web_researcher, handyman, librarian). Leave it out for the lead's manual." },
+        role: { type: 'string', description: "A caller-dispatched role id from role_list, such as product. Leave it out for the lead's manual." },
       },
       additionalProperties: false,
     },

@@ -2,6 +2,12 @@
 
 **[English](./CHANGELOG.md) · 简体中文** · [使用说明](./README.zh-CN.md)
 
+## 待发布
+
+### 新增
+
+- 新增只读岗位 [Product](./dispatch/zh-CN/product.md)。按需调用，依据用户看得到的操作步骤和结果提出验收用例，由调用方决定是否采纳。
+
 ## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16
 
 ### 新增

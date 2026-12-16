@@ -20,6 +20,7 @@ The lead sets objectives, makes decisions, dispatches, and accepts results. Once
 | --- | --- |
 | Repository facts: contracts, call chains, change boundaries | `explorer` |
 | Mutable external facts: pages, versions, prices, dates | `web_researcher` |
+| Optional acceptance cases based on what a user can see | `product` |
 | Implementation within approved scope | `coder` |
 | Independent verification of a claim | `tester` |
 | Hwiki writing and organization | `librarian` |

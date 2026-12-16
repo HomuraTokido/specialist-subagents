@@ -87,7 +87,7 @@ Use it standalone, or pair it optionally with [HomuraTokido/hskills](https://git
 
 ## Roles and Backends
 
-### Eight roles in `roles.json`
+### Nine roles in `roles.json`
 
 <table>
   <tr>
@@ -108,6 +108,7 @@ Use it standalone, or pair it optionally with [HomuraTokido/hskills](https://git
 | --- | --- | --- | --- |
 | `explorer` | `read` | Directory (`cwd`) | Read-only investigation of call paths and change boundaries. |
 | `web_researcher` | `read`, `web` | Subject (`domain`) | Online verification and original-page extraction. |
+| [`product`](./dispatch/product.md) | `read` | Directory (`cwd`) or one-shot | On request, turn a user journey into acceptance cases using only user-visible materials. |
 | `coder` | `read`, `write`, `shell` | Directory (`cwd`) | Implement the leader's fixed approach. |
 | `tester` | `read`, `shell` | Directory (`cwd`) | Independent tests; no source edits. |
 | `librarian` | `read`, `write` | Directory (`cwd`) | Curate knowledge notes; automatic local `commit`, optional `sync_remote`. |
@@ -115,11 +116,13 @@ Use it standalone, or pair it optionally with [HomuraTokido/hskills](https://git
 | `handyman` | `read`, `write`, `shell` | Directory (`cwd`) | One-off tasks; `skill_loop: false`. |
 | `leader` | `read`, `write`, `shell`, `dispatch` | Directory (`cwd`) | Only `claude / codex / antigravity`; `timeout_minutes: 240`; `skill_loop: false`. |
 
+**When to call Product.** If a user sees “Export complete” but cannot find the file, give `product` the visible steps and messages. It proposes a way to verify that the user can locate the export. You choose which cases to adopt and can ask `tester` to run them. No Product review is required for other tasks.
+
 Adding a role requires `roles/<role>.md`, a matching `roles/<role>.VERSION`, and a `roles.json` entry. Missing contracts or mismatched versions fail startup before binding the port.
 
 **Language note:** `roles/*.md` prompt contracts are intentionally kept unchanged in Chinese as authentic production engineering samples. The Web UI (`?lang=en|zh`), CLI, MCP instructions, `dispatch/*.md`, and `doc/connect.md` default to English. Set `SPECIALIST_SUBAGENTS_LANG=zh` for Chinese mode, or use the header `EN / 中文` toggle. Chinese guides live in `dispatch/zh-CN/` and `doc/connect.zh-CN.md`.
 
-The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits and `doc/wall-preview*.webp` screenshots have a separate noncommercial scope outside the root MIT license; see [License](#license), [NOTICE](./NOTICE), and [assets/roles/LICENSE.md](./assets/roles/LICENSE.md).
+Product uses the initials **PR** on the dashboard unless you supply `assets/roles/product.png`. The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits and `doc/wall-preview*.webp` screenshots have a separate noncommercial scope outside the root MIT license; see [License](#license), [NOTICE](./NOTICE), and [assets/roles/LICENSE.md](./assets/roles/LICENSE.md).
 
 Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `MapleMono-CN-Medium.ttf` in `assets/fonts/maple/`, falling back to system monospace. `assets/fonts/maple/*.ttf` is gitignored and absent from a clean clone.
 

@@ -4,7 +4,7 @@
 
 ## 什么时候派
 
-- 用排除法：先看专岗。查本地仓库是 explorer，查外网是 web_researcher，批准范围内实现是 coder，独立验证是 tester，写 Hwiki 是 librarian。都不是，才派 handyman。
+- 用排除法：先看专岗。查本地仓库是 explorer，查外网是 web_researcher，从用户视角提验收用例是 product，批准范围内实现是 coder，独立验证是 tester，写 Hwiki 是 librarian。都不是，才派 handyman。
 - 零碎的一次性小活：读一批材料只回结论、跑一串命令、做一处小改动。它的用处是替组长省 token，不省就不派。
 
 ## brief 必须带齐（缺一样就别派）

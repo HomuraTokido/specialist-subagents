@@ -9,6 +9,7 @@
   },
   "compact": { "codex": 784800, "claude": 1000000, "deepseek": 16384, "grok": 100 },
   "best": {
+    "product":        { "kind": "codex",    "level": "standard" },
     "explorer":       { "kind": "codex",    "level": "standard" },
     "coder":          { "kind": "codex",    "level": "standard" },
     "tester":         { "kind": "codex",    "level": "standard" },

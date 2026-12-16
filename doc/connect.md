@@ -84,7 +84,7 @@ Chinese dispatch originals live in `dispatch/zh-CN/`. `roles/*.md` deliberately 
 
 ## Verify a connection
 
-1. Call `role_list`: expect eight roles, including grant, deny_intent, and spawn metadata: coder, explorer, tester, web_researcher, handyman, librarian, refiner, leader.
+1. Call `role_list`: expect nine roles, including grant, deny_intent, and spawn metadata: coder, explorer, product, tester, web_researcher, handyman, librarian, refiner, leader.
 2. Call `seat_start` with `{"role":"coder","task":"Do not use tools. Output only: hello from coder"}`. It returns immediately with a seat ID, running state, selection note, and next action. Without cwd this is a one-shot seat; supply an existing absolute cwd for persistent directory experts. web_researcher requires domain and rejects cwd.
 3. With host completion notifications, continue other work and read `task_result` when notified. Otherwise run the returned CLI `wait` command in the background (Claude Code Bash: `run_in_background`), or use `task_wait` without background-command support. Expect a done result with the greeting.
 

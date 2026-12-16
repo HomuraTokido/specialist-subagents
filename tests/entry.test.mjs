@@ -64,6 +64,9 @@ describe('daemon + MCP shell + one dispatch', () => {
     const ids = json.map((role) => role.id);
     for (const id of ['explorer', 'coder', 'tester', 'librarian', 'web_researcher']) assert.ok(ids.includes(id), id);
     assert.match(service.log(), /contract ok: coder /);
+    const product = json.find((role) => role.id === 'product');
+    assert.deepEqual(product?.grant, ['read']);
+    assert.equal(product.skill_loop, false);
   });
 
   it('[O-1] MCP tools/list serves exactly the documented 19 tools', async () => {
@@ -120,6 +123,7 @@ describe('daemon + MCP shell + one dispatch', () => {
     const coder = await mcp.tool('dispatch_guide', { role: 'coder' });
     assert.equal(coder.isError, false, coder.text);
     assert.match(coder.text, /Using coder/);
+    assert.match((await mcp.tool('dispatch_guide', { role: 'product' })).text, /Using product/);
     // refiner is dispatched by the service, not by the lead; a path-like name must not reach the disk.
     for (const role of ['refiner', '../SKILL']) {
       const refused = await mcp.tool('dispatch_guide', { role });
@@ -136,6 +140,7 @@ describe('daemon + MCP shell + one dispatch', () => {
       assert.equal((await chinese.request('initialize', {})).result.instructions, manual);
       assert.equal((await chinese.tool('dispatch_guide', {})).text, manual);
       assert.match((await chinese.tool('dispatch_guide', { role: 'coder' })).text, /怎么用 coder/);
+      assert.match((await chinese.tool('dispatch_guide', { role: 'product' })).text, /怎么用 product/);
       const customized = (await titled.request('initialize', {})).result.instructions;
       assert.equal(customized, manual.replaceAll('用户', 'operator'));
       const invalid = await chinese.tool('dispatch_guide', { role: 'zh-CN' });

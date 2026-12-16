@@ -87,7 +87,7 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 ## 岗位与后端
 
-### `roles.json` 中的 8 个岗位
+### `roles.json` 中的 9 个岗位
 
 <table>
   <tr>
@@ -108,6 +108,7 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 | --- | --- | --- | --- |
 | `explorer` | `read` | 目录（`cwd`） | 只读调查调用链与改动边界。 |
 | `web_researcher` | `read`、`web` | 领域（`domain`） | 联网查证与原页提取。 |
+| [`product`](./dispatch/zh-CN/product.md) | `read` | 目录（`cwd`）或一次性 | 按需从用户看得到的材料出发，把一条使用路径写成可验证的验收用例。 |
 | `coder` | `read`、`write`、`shell` | 目录（`cwd`） | 按组长定死的改法实现。 |
 | `tester` | `read`、`shell` | 目录（`cwd`） | 独立测试，不改源码。 |
 | `librarian` | `read`、`write` | 目录（`cwd`） | 整理知识笔记，自动本地 `commit`，可选 `sync_remote`。 |
@@ -115,11 +116,13 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 | `handyman` | `read`、`write`、`shell` | 目录（`cwd`） | 一次性杂活，`skill_loop: false`。 |
 | `leader` | `read`、`write`、`shell`、`dispatch` | 目录（`cwd`） | 只走 `claude / codex / antigravity`；`timeout_minutes: 240`；`skill_loop: false`。 |
 
+**什么时候派给 Product？** 用户看到「导出完成」却找不到文件时，把操作步骤和界面提示交给 `product`，让它提出一条能验证用户是否找得到文件的用例。调用方决定采纳哪些用例，可再交给 `tester` 实际验证。其他任务无需经过 Product。
+
 新增岗位需补齐 `roles/<role>.md`、匹配的 `roles/<role>.VERSION` 和 `roles.json` 条目。缺合同或版本不一致时，daemon 在绑定端口前拒绝启动。
 
 **语言说明：** `roles/*.md` 提示词合同刻意保持中文，作为真实生产工程样本。Web UI（`?lang=en|zh`）、CLI、MCP instructions、`dispatch/*.md` 与 `doc/connect.md` 默认英文；`SPECIALIST_SUBAGENTS_LANG=zh` 提供中文模式，网页顶栏 `EN / 中文` 可切换。中文指南位于 `dispatch/zh-CN/` 与 `doc/connect.zh-CN.md`。
 
-8 张默认演示立绘位于 `assets/roles/<role>.png`，由作者用 `GPT Image 2.5` 制作；`leader.png` 三位模型拟人形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)。用自己的图片覆盖同名文件、刷新浏览器即可生效，无需重启。立绘与 `doc/wall-preview*.webp` 截图不在根目录 MIT 许可范围内，单独限定非商业用途，见[许可](#许可)、[NOTICE](./NOTICE) 与 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md)。
+岗位墙默认用 **PR** 表示 Product。可以添加 `assets/roles/product.png` 自定义立绘。8 张默认演示立绘位于 `assets/roles/<role>.png`，由作者用 `GPT Image 2.5` 制作；`leader.png` 三位模型拟人形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)。用自己的图片覆盖同名文件、刷新浏览器即可生效，无需重启。立绘与 `doc/wall-preview*.webp` 截图不在根目录 MIT 许可范围内，单独限定非商业用途，见[许可](#许可)、[NOTICE](./NOTICE) 与 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md)。
 
 代码字体优先使用已安装的 Maple Mono CN，或 `assets/fonts/maple/` 下的 `MapleMono-CN-Regular.ttf` / `MapleMono-CN-Medium.ttf`，缺省回退系统等宽字体。`assets/fonts/maple/*.ttf` 已 gitignore，干净克隆不带这些字体。
 

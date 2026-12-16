@@ -2,6 +2,12 @@
 
 **English · [简体中文](./CHANGELOG.zh-CN.md)** · [README](./README.md)
 
+## Unreleased
+
+### Added
+
+- [Product](./dispatch/product.md) is a read-only role you can call on demand to turn user-visible steps into acceptance cases. The caller chooses which cases to adopt.
+
 ## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16
 
 ### Added
