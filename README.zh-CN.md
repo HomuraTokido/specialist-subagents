@@ -17,7 +17,34 @@
 
 ## 快速开始
 
-前提：**Git**（先克隆仓库）、**Node.js >= 22.19.0**，以及已安装并登录的 `codex`、`claude`、`agy`（Antigravity）或 `grok` CLI；也可安装 `pi` 并配置 `DEEPSEEK_API_KEY`。本仓自身无需 `npm install`。CLI 订阅与按量模型可能产生费用。
+### 让 AI agent 安装
+
+把下面这段话复制给能在本机执行命令、配置 MCP 的编程 agent。你也可以[手动安装](#手动安装)。
+
+```text
+请把 https://github.com/HomuraTokido/specialist-subagents 接入我们正在用的 MCP 客户端。
+按 doc/connect.zh-CN.md 检查本机环境，优先复用已有安装和已登录的后端。
+服务还没启动就启动它，配置客户端时保留我已有的其他 MCP 服务。
+需要我登录或重启客户端时，告诉我具体怎么做。
+接好后，从当前客户端调用 role_list，告诉我返回了哪些岗位。
+这次只验证连接，执行 demo 或实际派单前先问我。
+```
+
+### 派出第一单
+
+打开一个你想了解的项目，把下面这段话发给 agent。**这一步会让模型执行真实任务，可能消耗付费额度。**
+
+```text
+请用 specialist-subagents 的 seat_start 给 explorer 派一单只读调查。
+把 cwd 设为当前项目的绝对路径。请它找出启动入口，说明主要模块如何协作，
+并标出对应的文件路径和行号。
+任务完成后，汇总调查结果，附上 run ID。
+根据最终执行记录告诉我实际用了哪个后端和模型，无法确认的部分注明未知。
+```
+
+### 手动安装
+
+你需要 **Git**、**Node.js >= 22.19.0**，以及已登录的 `codex`、`claude`、`agy`（Antigravity）或 `grok` CLI。也可以安装 `pi` 并配置 `DEEPSEEK_API_KEY`。本仓库无需 `npm install`。CLI 订阅与按量使用均可能产生费用。
 
 ```bash
 git clone https://github.com/HomuraTokido/specialist-subagents.git
@@ -26,16 +53,18 @@ node src/role-contract.mjs
 node bin/specialist-subagents.mjs start
 ```
 
-`start` 在前台监听，打开 **http://127.0.0.1:43130** 查看实时岗位墙。在另一个终端接 MCP 客户端，并按需体验一次真实派单：
+保持这个终端打开，`start` 会在前台监听。打开 **http://127.0.0.1:43130** 查看实时岗位墙。在另一个终端进入**同一个仓库目录**，检查服务状态并接入客户端。以下命令适用于 Bash 或 PowerShell 中的 Claude Code，其他客户端见[接入指南](./doc/connect.zh-CN.md)。
 
 ```bash
 node bin/specialist-subagents.mjs status
-claude mcp add -s user specialist-subagents -- node "<克隆目录绝对路径>/bin/specialist-subagents.mjs" mcp
-node bin/specialist-subagents.mjs demo
+claude mcp add -s user specialist-subagents -- node "$PWD/bin/specialist-subagents.mjs" mcp
 ```
 
-- **只读自检（零副作用）**：`node src/role-contract.mjs` 只检查岗位合同，不启动 daemon；`node --test "tests/scenarios/*.scenario.mjs"` 使用假后端与临时测试状态跑可移植场景检查，无需模型凭据（这些检查不代表整份 PRD 已验收）。
-- **完整接入与安全边界**：`demo` 会让模型执行真实任务，需至少一家已登录的 CLI 后端或已配置的运行时/API key。各客户端完整接法见 [doc/connect.zh-CN.md](./doc/connect.zh-CN.md)；派发带写/shell 权限岗位前请先阅读[安全与权限边界](#安全与权限边界)。
+请当前客户端调用 `role_list`。能列出岗位就说明 MCP 已接通。要验证后端能否完成任务，可以用上面的「派出第一单」。
+
+- **本地自检**　`node src/role-contract.mjs` 只检查岗位合同，不启动 daemon。`node --test "tests/scenarios/*.scenario.mjs"` 使用模拟后端和临时数据验证场景，无需模型凭据。这些检查只覆盖部分 PRD 需求。
+- **可选的 CLI 演示**　`node bin/specialist-subagents.mjs demo` 会另起临时服务，让模型执行真实任务，可能产生费用。它需要已登录的后端或已配置的 runtime 和 API key，整个过程独立于你的 MCP 客户端。
+- 向具备写入或 shell 权限的岗位派单前，请先阅读[安全与权限边界](#安全与权限边界)。
 
 ### 引导与本地 runtime 配置
 

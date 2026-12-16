@@ -17,7 +17,34 @@ Switch MCP clients and pick up where the same subagent left off. Each seat keeps
 
 ## Quickstart
 
-Prerequisites: **Git** (clone the repository first), **Node.js >= 22.19.0**, and an installed, logged-in `codex`, `claude`, `agy` (Antigravity), or `grok` CLI; alternatively install `pi` and configure `DEEPSEEK_API_KEY`. No `npm install` is needed for this repository itself. CLI subscriptions and metered model usage can cost money.
+### Install with your AI agent
+
+Paste this into a coding agent that can run local commands and configure MCP. You can also [install manually](#manual-installation).
+
+```text
+Set up https://github.com/HomuraTokido/specialist-subagents in the MCP client we're using.
+Follow doc/connect.md. Reuse any existing installation and signed-in backend.
+Start the service if needed and connect this client, preserving my other MCP servers.
+If I need to sign in or restart the client, tell me exactly what to do next.
+Verify by calling role_list from this client and tell me which roles it returns.
+Ask me before running demo or dispatching any real tasks.
+```
+
+### Try your first delegation
+
+Open a project you want to explore and paste the prompt below. **This sends a real task to a model and may incur charges.**
+
+```text
+Use specialist-subagents to send one read-only task to explorer via seat_start.
+Set cwd to this project's absolute path. Ask it to find the entry point,
+explain how the main components interact, and cite file paths and line numbers.
+When the task finishes, summarize the findings and include the run ID.
+Report the backend and model from the final result. If either is unknown, say so.
+```
+
+### Manual installation
+
+You'll need **Git**, **Node.js >= 22.19.0**, and a signed-in `codex`, `claude`, `agy` (Antigravity), or `grok` CLI. Alternatively, install `pi` and configure `DEEPSEEK_API_KEY`. The repository itself needs no `npm install`. CLI subscriptions and metered usage can cost money.
 
 ```bash
 git clone https://github.com/HomuraTokido/specialist-subagents.git
@@ -26,16 +53,18 @@ node src/role-contract.mjs
 node bin/specialist-subagents.mjs start
 ```
 
-`start` listens in the foreground. Open **http://127.0.0.1:43130** for the live role wall. In another terminal, connect an MCP client and optionally exercise a real dispatch:
+Leave `start` running in the foreground. Open **http://127.0.0.1:43130** for the live role wall. In a second terminal, **from the same clone**, check the service and register it with your client. This example uses Claude Code in Bash or PowerShell. See the [connection guide](./doc/connect.md) for other clients.
 
 ```bash
 node bin/specialist-subagents.mjs status
-claude mcp add -s user specialist-subagents -- node "<absolute-clone-path>/bin/specialist-subagents.mjs" mcp
-node bin/specialist-subagents.mjs demo
+claude mcp add -s user specialist-subagents -- node "$PWD/bin/specialist-subagents.mjs" mcp
 ```
 
-- **Read-only self-check (zero side effects)**: `node src/role-contract.mjs` validates role contracts without starting the daemon; `node --test "tests/scenarios/*.scenario.mjs"` runs portable scenario checks with fake backends and no model credentials (these checks do not establish full PRD acceptance).
-- **Full client setup & safety**: `demo` sends real work to a model and requires at least one logged-in CLI backend or configured runtime/API key. See [doc/connect.md](./doc/connect.md) for all MCP clients and [Security and Permission Boundaries](#security-and-permission-boundaries) before dispatching write/shell roles.
+Ask your client to call `role_list`. A list of roles confirms the MCP connection. The first delegation above tests whether a backend can complete a task.
+
+- **Local checks** — `node src/role-contract.mjs` validates role contracts without starting the daemon. `node --test "tests/scenarios/*.scenario.mjs"` runs portable scenarios with fake backends and no model credentials. These checks cover only part of the PRD.
+- **Optional CLI demo** — `node bin/specialist-subagents.mjs demo` starts a temporary service and sends real work to a model. It requires a signed-in backend or a configured runtime and API key, and may incur charges. It runs independently of your MCP client.
+- Read [Security and Permission Boundaries](#security-and-permission-boundaries) before dispatching roles with write or shell access.
 
 ### Onboarding and local runtime configuration
 
