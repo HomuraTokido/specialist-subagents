@@ -1,5 +1,6 @@
 # 运行状态（台账、日志、每次座位的输出文件）：这是这台机器的历史，不是源码
 .data/
+/.worktrees/
 *.log
 node_modules/
 
