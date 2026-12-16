@@ -203,7 +203,7 @@ export function healthDbFile(root) {
 }
 
 function windowQuota(w, nowSec) {
-  if (!w || typeof w.used_percent !== 'number') return { pct: 0, resetsAt: null };
+  if (!w || typeof w.used_percent !== 'number') return { pct: null, resetsAt: null };
   if (w.resets_at && w.resets_at <= nowSec) return { pct: 0, resetsAt: null };
   return { pct: w.used_percent, resetsAt: typeof w.resets_at === 'number' ? w.resets_at : null };
 }
@@ -218,15 +218,13 @@ const MAX_ROLLOUT_STATS = 20000;
 const TOP_ROLLOUT_CANDIDATES = 10;
 const quotaScanCache = new Map();
 
-export function codexQuotaIn(file, nowSec = Date.now() / 1000) {
+function latestRolloutEntry(file, marker, matches) {
   let fd = null;
   try {
     const stat = fs.statSync(file);
     fd = fs.openSync(file, 'r');
     let pos = stat.size;
     let carry = '';
-    let lineObj = null;
-    let rl = null;
     for (let n = 0; n < QUOTA_TAIL_CHUNKS && pos > 0; n += 1) {
       const size = Math.min(QUOTA_TAIL_CHUNK, pos);
       pos -= size;
@@ -248,41 +246,56 @@ export function codexQuotaIn(file, nowSec = Date.now() / 1000) {
       const lines = text.split('\n');
       for (let i = lines.length - 1; i >= 0; i -= 1) {
         const line = lines[i];
-        if (!line.includes('"rate_limits"')) continue;
+        if (!line.includes(marker)) continue;
         let parsed = null;
         try {
           parsed = JSON.parse(line);
         } catch {
           continue;
         }
-        const rate = parsed?.payload?.rate_limits;
-        if (!rate?.primary || (rate.limit_id && rate.limit_id !== 'codex')) continue;
-        lineObj = parsed;
-        rl = rate;
-        break;
+        if (matches(parsed)) return parsed;
       }
-      if (rl) break;
     }
-    if (!rl) return null;
-    const ts = typeof lineObj?.timestamp === 'string' ? Date.parse(lineObj.timestamp) : NaN;
-    const observedAtMs = Number.isFinite(ts) ? ts : null;
-    const fh = windowQuota(rl.primary, nowSec);
-    const wk = windowQuota(rl.secondary ?? null, nowSec);
-    return {
-      fiveHour: fh.pct,
-      fiveHourResetsAt: fh.resetsAt,
-      weekly: wk.pct,
-      weeklyResetsAt: wk.resetsAt,
-      observedAtMs,
-    };
+    return null;
   } catch {
-    // unreadable or half-written: no quota from this file
+    // unreadable or half-written: no reliable snapshot
     return null;
   } finally {
     if (fd !== null) {
       try { fs.closeSync(fd); } catch { /* already closed */ }
     }
   }
+}
+
+export function codexTokenTotalIn(file) {
+  const row = latestRolloutEntry(file, '"token_count"', (e) =>
+    e?.type === 'event_msg' && e.payload?.type === 'token_count' && e.payload.info?.total_token_usage);
+  return row?.payload.info.total_token_usage ?? null;
+}
+
+export function codexQuotaIn(file, nowSec = Date.now() / 1000) {
+  const lineObj = latestRolloutEntry(file, '"rate_limits"', (e) => {
+    const rate = e?.payload?.rate_limits;
+    return (rate?.primary || rate?.secondary) && (!rate.limit_id || rate.limit_id === 'codex');
+  });
+  if (!lineObj) return null;
+  const rl = lineObj.payload.rate_limits;
+  const ts = typeof lineObj?.timestamp === 'string' ? Date.parse(lineObj.timestamp) : NaN;
+  const observedAtMs = Number.isFinite(ts) ? ts : null;
+  // Primary denotes position, not duration. A weekly-only account puts its week first.
+  // Legacy rollouts without durations used the original primary/secondary layout.
+  const windows = [rl.primary, rl.secondary].filter(Boolean);
+  const legacy = windows.every((w) => w.window_minutes == null);
+  const fh = windowQuota(legacy ? rl.primary : windows.find((w) => w.window_minutes === 300), nowSec);
+  const wk = windowQuota(legacy ? rl.secondary : windows.find((w) => w.window_minutes === 10080), nowSec);
+  if (fh.pct == null && wk.pct == null) return null;
+  return {
+    fiveHour: fh.pct,
+    fiveHourResetsAt: fh.resetsAt,
+    weekly: wk.pct,
+    weeklyResetsAt: wk.resetsAt,
+    observedAtMs,
+  };
 }
 
 function recordTopRollout(top, candidate) {
@@ -469,9 +482,9 @@ function expireSavedQuota(quota, nowSec) {
   const fhExpired = Boolean(quota.fiveHourResetsAt && quota.fiveHourResetsAt <= nowSec);
   const wkExpired = Boolean(quota.weeklyResetsAt && quota.weeklyResetsAt <= nowSec);
   return {
-    fiveHour: fhExpired ? 0 : (quota.fiveHour ?? 0),
+    fiveHour: fhExpired ? 0 : (quota.fiveHour ?? null),
     fiveHourResetsAt: fhExpired ? null : (quota.fiveHourResetsAt ?? null),
-    weekly: wkExpired ? 0 : (quota.weekly ?? 0),
+    weekly: wkExpired ? 0 : (quota.weekly ?? null),
     weeklyResetsAt: wkExpired ? null : (quota.weeklyResetsAt ?? null),
   };
 }
@@ -534,6 +547,23 @@ function formatResetIn(resetsAtSec, nowMs, lang = language()) {
   return mins >= 60
     ? copy(`约 ${Math.floor(mins / 60)} 小时${mins % 60 ? ` ${mins % 60} 分钟` : ''}后重置`, `resets in about ${Math.floor(mins / 60)} hours${mins % 60 ? ` ${mins % 60} minutes` : ''}`)
     : copy(`约 ${mins} 分钟后重置`, `resets in about ${mins} minutes`);
+}
+
+export function codexQuotaText(quota, nowMs = null, lang = language()) {
+  const parts = [];
+  for (const [zh, en, pct, reset] of [
+    ['5 小时', '5-hour', quota.fiveHour, quota.fiveHourResetsAt],
+    ['周', 'weekly', quota.weekly, quota.weeklyResetsAt],
+  ]) {
+    if (pct == null) continue;
+    const remaining = nowMs == null ? '' : formatResetIn(reset, nowMs, lang);
+    parts.push(message(
+      `${zh}已用 ${pct}%${remaining ? `（${remaining}）` : ''}`,
+      `${en} ${pct}% used${remaining ? ` (${remaining})` : ''}`,
+      lang,
+    ));
+  }
+  return parts.join(message('，', ', ', lang));
 }
 
 // network: the role's work needs the internet. Codex's default sandbox has no outbound network
@@ -636,20 +666,15 @@ export function summarizeBackendHealth(settings, choice, health, nowMs = Date.no
   const parts = [copy(`当前调度模式：${modeLabel}`, `Current routing mode: ${modeLabel}`)];
   const codexQ = health?.codex?.quota;
   if (codexQ) {
-    const fhReset = formatResetIn(codexQ.fiveHourResetsAt, nowMs, lang);
-    const wkReset = formatResetIn(codexQ.weeklyResetsAt, nowMs, lang);
-    const fhFlag = codexQ.fiveHour >= 100
-      ? copy('，已满 100%', '; exhausted (100%)')
+    const text = codexQuotaText(codexQ, nowMs, lang);
+    const flag = codexQ.fiveHour >= 100 || codexQ.weekly >= 100
+      ? copy('，额度已满', ', quota exhausted')
       : codexQ.fiveHour >= CODEX_FIVE_HOUR_HIGH
-        ? copy(`，已超 ${CODEX_FIVE_HOUR_HIGH}% 自动后移`, `; above ${CODEX_FIVE_HOUR_HIGH}%, automatically deprioritized`)
-        : '';
-    const wkFlag = codexQ.weekly >= CODEX_WEEKLY_HIGH && codexQ.fiveHour < CODEX_FIVE_HOUR_HIGH
-      ? copy(`，周窗口超 ${CODEX_WEEKLY_HIGH}%`, `; weekly above ${CODEX_WEEKLY_HIGH}%`)
-      : '';
-    parts.push(copy(
-      `Codex 额度：5 小时已用 ${codexQ.fiveHour}%${fhReset ? `（${fhReset}）` : ''}，周已用 ${codexQ.weekly}%${wkReset ? `（${wkReset}）` : ''}${fhFlag}${wkFlag}`,
-      `Codex quota: 5-hour ${codexQ.fiveHour}% used${fhReset ? ` (${fhReset})` : ''}; weekly ${codexQ.weekly}% used${wkReset ? ` (${wkReset})` : ''}${fhFlag}${wkFlag}`,
-    ));
+        ? copy(`，5 小时额度达到 ${CODEX_FIVE_HOUR_HIGH}%`, `, 5-hour usage reached ${CODEX_FIVE_HOUR_HIGH}%`)
+        : codexQ.weekly >= CODEX_WEEKLY_HIGH
+          ? copy(`，周额度达到 ${CODEX_WEEKLY_HIGH}%`, `, weekly usage reached ${CODEX_WEEKLY_HIGH}%`)
+          : '';
+    if (text) parts.push(copy('Codex 额度：', 'Codex quota: ') + text + flag);
   }
   const cooling = [];
   const healthy = [];

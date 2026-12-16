@@ -128,6 +128,8 @@ Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `Mapl
 
 Before dispatch, `src/presets.mjs` combines `.data/backend-health.sqlite` (read-only legacy `.data/backend-health.json` compatibility when absent) with the latest local Codex rollout 5-hour/weekly quota readings. Authentication/subscription restrictions cool for **30 minutes**; exhausted quota until a known reset (**15-minute fallback** if unknown); startup failures for **5 minutes**. High pressure moves Codex later; explicit user pinning preserves its high-pressure preference unless full or cooling.
 
+Codex usage includes the change in thread totals for this run, including the closing request. An unverifiable change is reported as unknown. The service identifies five-hour and weekly quotas by their reported duration and omits missing windows.
+
 Existing `.data/presets.json` overrides take precedence over repository `presets.json`; check local overrides when an updated default appears unchanged.
 
 Failure **before work** can fall through to the next backend. Failure **after work** preserves the scene, lists changed files, and stops automatic retry. Exception: a `model_refusal*` safety-filter event allows one fresh session without history to take over, recorded as `takeover`.

@@ -128,6 +128,8 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 派单前，`src/presets.mjs` 结合 `.data/backend-health.sqlite`（缺库时只读兼容旧 `.data/backend-health.json`）与本地 Codex rollout 最新 5 小时 / 周配额水位。认证或订阅受限冷却 **30 分钟**；配额耗尽按已知重置时间冷却，未知时兜底 **15 分钟**；启动故障冷却 **5 分钟**。高压时 Codex 后移；用户显式点名可保留高压首选，但满额或冷却时仍避让。
 
+Codex 每单按会话用量的增量记账，含收尾请求。无法核实增量时用量记为未知。五小时和周额度按报告中的周期长度区分，缺少的额度不显示。
+
 已有 `.data/presets.json` 本机覆盖优先于仓库 `presets.json`；更新默认值后请先确认旧覆盖是否仍在生效。
 
 后端在**动手前**失败可顺延下一家；**动手后**失败则保留现场、列出已改文件并停止自动重试。唯一例外：`model_refusal*` 安全过滤事件允许一个不带历史的新会话接手一次，记为 `takeover`。

@@ -5,6 +5,7 @@
 // the earlier turns said and a fresh one knows nothing: the service has to hand the expert its records.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { completeTurn } from './fake-codex-usage.mjs';
 import path from 'node:path';
 import { respond } from './fake-brain.mjs';
 
@@ -79,4 +80,4 @@ say({ type: 'item.completed', item: { type: 'agent_message', text: answer } });
 // The tools' results are part of the session, between the question and the answer, as in a real rollout.
 const turn = [{ role: 'user', text: prompt }, ...(transcript ? [{ role: 'tool', text: transcript }] : []), { role: 'assistant', text: answer }];
 fs.appendFileSync(rollout, turn.map((line) => `${JSON.stringify(line)}\n`).join(''));
-say({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 50 } });
+completeTurn(rollout);

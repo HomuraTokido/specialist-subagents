@@ -784,6 +784,10 @@ function recordQuietly(seat, kind, body) {
 // One line a reader understands without a legend: what this run consumed and what it cost.
 function usageLine(report) {
   const t = report.tokens ?? {};
+  if (t.unknown) return message(
+    `无法核实 Codex 会话用量变化，本单不计入统计（${report.model ?? '模型未知'}）。`,
+    `Codex usage change could not be verified. This run is excluded from usage totals (${report.model ?? 'unknown model'}).`,
+  );
   const cost = typeof report.cost === 'number' ? message(`，约 $${report.cost.toFixed(4)}`, `, est. $${report.cost.toFixed(4)}`) : '';
   return message(
     `本次用量：输入 ${t.input ?? 0} token（另有缓存命中 ${t.cacheRead ?? 0}），输出 ${t.output ?? 0} token${cost}（${report.model ?? '模型未知'}）`,

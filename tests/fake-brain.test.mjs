@@ -418,6 +418,8 @@ describe('the service around a failing Codex', () => {
     assert.match(first.seat.backlog, /还没读 docs\//);
 
     const second = await dispatch('closing-fail', cwd);
+    const usage = second.events.filter((e) => e.kind === 'usage').at(-1);
+    assert.match(usage.body, /input 800 tokens \(cache hit 200\), output 50 tokens/);
     assert.equal(second.seat.id, first.seat.id, 'same directory, same expert');
     assert.equal(second.seat.state, 'done', 'the task itself succeeded');
     assert.match(second.seat.backlog, /还没读 docs\//, 'the backlog survives a closing question that failed');

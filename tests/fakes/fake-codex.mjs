@@ -2,6 +2,7 @@
 // It speaks just enough of `codex exec --json` for one run plus the closing question, records every
 // call to $FAKE_CODEX_CALLS, and writes the rollout file cli-runner looks for under $CODEX_HOME.
 import fs from 'node:fs';
+import { completeTurn } from './fake-codex-usage.mjs';
 import path from 'node:path';
 
 const args = process.argv.slice(2);
@@ -17,7 +18,8 @@ fs.appendFileSync(process.env.FAKE_CODEX_CALLS, `${JSON.stringify({ args, prompt
 
 const sessions = path.join(process.env.CODEX_HOME, 'sessions');
 fs.mkdirSync(sessions, { recursive: true });
-fs.writeFileSync(path.join(sessions, `rollout-2026-01-01T00-00-00-${threadId}.jsonl`), '{}\n');
+const rollout = path.join(sessions, `rollout-2026-01-01T00-00-00-${threadId}.jsonl`);
+if (resumeAt < 0 || !fs.existsSync(rollout)) fs.writeFileSync(rollout, '{}\n');
 
 // Failure modes, read from the file named by FAKE_CODEX_MODE_FILE on every call so a test can change
 // them between dispatches. One mode per call kind, so the other call in the same run still succeeds:
@@ -56,7 +58,7 @@ if (!closing && mode === 'sandbox-unstarted') {
     say({ type: 'item.completed', item: { ...item, status: 'failed', exit_code: -1, aggregated_output: 'Failed to create unified exec process: helper_unknown_error: setup refresh had errors' } });
   });
   say({ type: 'item.completed', item: { type: 'agent_message', text: '命令执行器起不来，什么都没做。' } });
-  say({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 50 } });
+  completeTurn(rollout);
   process.exit(0);
 }
 if (closing && mode === 'closing-fail') {
@@ -78,4 +80,4 @@ const text = closing && mode === 'closing-big'
   ? '我读过 demo 目录，能回答里面的构建问题。\n未完成：\n- 还没读 docs/\n- 还没跑集成测试'
   : 'FAKE-CODEX-ANSWER';
 say({ type: 'item.completed', item: { type: 'agent_message', text } });
-say({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 50 } });
+completeTurn(rollout);

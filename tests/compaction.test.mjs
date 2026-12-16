@@ -3,15 +3,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, it } from 'node:test';
-import { agyArgs, agyDispatchProblem, agyUnattended, claudeArgs, claudeModel, codexCompactArgs, codexDispatchArgs, dispatchServer, grokEnv, sessionTurns, withBackendNote } from '../src/cli-runner.mjs';
+import { codexUsageSince, agyArgs, agyDispatchProblem, agyUnattended, claudeArgs, claudeModel, codexCompactArgs, codexDispatchArgs, dispatchServer, grokEnv, sessionTurns, withBackendNote } from '../src/cli-runner.mjs';
 import { LEAD_TOOLS } from '../src/lead-tools.mjs';
-import { DEFAULT_COMPACT, DEFAULT_CONTEXT_TOKENS, KINDS, checkCompact, checkSettings, compactFor, healthDbFile, loadSettings, planFor, readBackendHealth, readLatestCodexQuota, recordBackendOutcome, withAllKinds } from '../src/presets.mjs';
+import { codexQuotaIn, codexQuotaText, summarizeBackendHealth, DEFAULT_COMPACT, DEFAULT_CONTEXT_TOKENS, KINDS, checkCompact, checkSettings, compactFor, healthDbFile, loadSettings, planFor, readBackendHealth, readLatestCodexQuota, recordBackendOutcome, withAllKinds } from '../src/presets.mjs';
 import { sessionKind } from '../src/session-kind.mjs';
 import { FAKE_PI_CLI, REPO, isolatedEnv, startService, tempDir } from './lib/sandbox.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 await describe('compaction', { concurrency: false }, async () => {
+  it('[O-5] Codex usage separates cache counters and rejects missing or reset resume totals', () => {
+    const before = { input_tokens: 5000, cached_input_tokens: 4000, cache_write_input_tokens: 50, output_tokens: 100 };
+    const end = { input_tokens: 5600, cached_input_tokens: 4500, cache_write_input_tokens: 80, output_tokens: 120 };
+    assert.deepEqual(codexUsageSince(before, end), { input: 100, cacheRead: 500, cacheWrite: 30, output: 20 });
+    assert.deepEqual(codexUsageSince(null, end), { unknown: true });
+    assert.deepEqual(codexUsageSince(end, before), { unknown: true });
+  });
+
 // [C-4] Compaction late and configurable: the threshold each backend compacts at is the latest it allows
 // unless the role says otherwise, and it reaches the process the service really starts. Codex, DeepSeek
 // and the settings go through the real service on the fakes; Claude's and Grok's launchers have no fake
@@ -492,6 +500,43 @@ await describe('backend-health and codex quota regressions', { concurrency: fals
     const when = new Date(mtimeMs);
     fs.utimesSync(file, when, when);
   };
+
+  it('[O-5] routes and labels a weekly-only Codex quota by duration, including saved health', () => {
+    const root = tempDir('ssa-codex-window-');
+    const file = path.join(root, 'rollout.jsonl');
+    const nowMs = 1_800_000_000_000;
+    const resets_at = nowMs / 1000 + 140 * 3600;
+    const window = (window_minutes, used_percent) => ({ window_minutes, used_percent, resets_at });
+    const read = (primary, secondary = null) => {
+      const payload = { rate_limits: { limit_id: 'codex', primary, secondary } };
+      fs.writeFileSync(file, JSON.stringify({ payload }) + '\n');
+      return codexQuotaIn(file, nowMs / 1000);
+    };
+    const settings = loadSettings(REPO, Object.keys(JSON.parse(fs.readFileSync(path.join(REPO, 'roles.json'), 'utf8'))));
+    settings.best.coder = { kind: 'codex', level: 'standard' };
+    const choice = { mode: 'best', max: false };
+    const first = (quota) => planFor('coder', settings, choice, { health: { codex: { ok: true, quota } }, nowMs }).chain[0].kind;
+    try {
+      const quota = read(window(10080, 90));
+      assert.equal(quota.fiveHour, null);
+      assert.equal(quota.weekly, 90);
+      assert.equal(codexQuotaText(quota, null, 'zh'), '周已用 90%');
+      assert.equal(first(quota), 'codex');
+      assert.notEqual(first(read(window(10080, 95))), 'codex');
+      assert.equal(codexQuotaText(read(window(10080, 34), window(300, 0)), null, 'zh'), '5 小时已用 0%，周已用 34%');
+      assert.notEqual(first(read(window(300, 85), window(10080, 30))), 'codex');
+      recordBackendOutcome(root, 'codex', { ok: true, quota, nowMs });
+      const saved = readBackendHealth(root, { sessionsDir: path.join(root, 'empty'), nowMs });
+      const english = summarizeBackendHealth(settings, choice, saved, nowMs, 'en');
+      assert.match(english, /weekly 90% used \(resets in about 140 hours\)/);
+      assert.doesNotMatch(english, /5-hour|null%/);
+      const summary = summarizeBackendHealth(settings, choice, saved, nowMs, 'zh');
+      assert.match(summary, /周已用 90%（约 140 小时后重置）/);
+      assert.doesNotMatch(summary, /5 小时/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it('reads the newest rollout in a date directory even when more than ten files are there', () => {
     const sessionsDir = tempDir('ssa-quota-');

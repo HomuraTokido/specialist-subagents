@@ -60,7 +60,7 @@ import { closingPromptFor, originalTask, splitClosing } from './closing.mjs';
 import { commandMissing, expectedRule, missingMark, soleCommand } from './expected-traces.mjs';
 import { equivalentCost } from './pricing.mjs';
 import { LEAD_TOOLS } from './lead-tools.mjs';
-import { codexQuotaIn, compactFor, KINDS, loadSettings, message, planFor, readBackendHealth, readChoice, recordBackendOutcome } from './presets.mjs';
+import { codexTokenTotalIn, codexQuotaIn, codexQuotaText, compactFor, KINDS, loadSettings, message, planFor, readBackendHealth, readChoice, recordBackendOutcome } from './presets.mjs';
 import { sessionKind } from './session-kind.mjs';
 import { changedFiles, changedFilesText, worktreeSnapshot } from './takeover.mjs';
 
@@ -662,6 +662,24 @@ function tomlString(text) {
   return JSON.stringify(text);
 }
 
+// Codex emits cumulative thread snapshots, including prior runs and the main answer
+// when the closing question finishes. Subtract the same pre-run baseline at both checkpoints.
+export function codexUsageSince(before, end) {
+  // A new thread starts at zero. Missing or reset counters on resume cannot be billed as a new thread.
+  const valid = (v) => v && Number.isSafeInteger(v.input_tokens) && Number.isSafeInteger(v.output_tokens);
+  if (!valid(before) || !valid(end)) return { unknown: true };
+  const delta = (key) => (end[key] ?? 0) - (before[key] ?? 0);
+  const cacheRead = delta('cached_input_tokens');
+  const result = {
+    input: delta('input_tokens') - cacheRead,
+    cacheRead,
+    cacheWrite: delta('cache_write_input_tokens'),
+    output: delta('output_tokens'),
+  };
+  if (Object.values(result).some((v) => !Number.isSafeInteger(v) || v < 0)) return { unknown: true };
+  return result;
+}
+
 async function runCodexBackend(backend, ctx) {
   const entry = codexEntry();
   if (!entry) return failure(message('codex 没跑起来（找不到 Codex CLI）', 'codex did not start (Codex CLI not found)'));
@@ -686,14 +704,13 @@ async function runCodexBackend(backend, ctx) {
     ...(ctx.dispatch ? codexDispatchArgs(dispatchServer(ctx.seatId)) : []),
   ];
   const resumeId = ctx.previous?.kind === 'codex' ? ctx.previous.id : null;
+  const zero = { input_tokens: 0, output_tokens: 0 };
+  const before = resumeId ? codexTokenTotalIn(ctx.previousSession) : zero;
   const run = await codexExec(entry, common, ctx.cwd, resumeId, resumeId ? ctx.resumePrompt : ctx.freshPrompt, true);
-  const mapUsage = (list) => list.map((u) => ({
-    input: (u.input_tokens ?? 0) - (u.cached_input_tokens ?? 0),
-    cacheRead: u.cached_input_tokens ?? 0,
-    cacheWrite: u.cache_write_input_tokens ?? 0,
-    output: u.output_tokens ?? 0,
-  }));
   const rollout = run.id ? codexRollout(run.id) : null;
+  const baseline = resumeId && run.id && run.id !== resumeId ? zero : before;
+  const mainTotal = run.usage.at(-1) ?? (rollout && codexTokenTotalIn(rollout));
+  const mainUsage = [codexUsageSince(baseline, mainTotal)];
   const after = rollout ? codexQuotaIn(rollout) : null;
   // Every tool step was a command the sandbox never started: nothing was done, whatever the exit code,
   // so the task goes on to the next backend (CODEX_UNSTARTED).
@@ -707,12 +724,12 @@ async function runCodexBackend(backend, ctx) {
       worked: true,
       progress: message(`它已经动过手：执行了 ${run.toolItems} 次命令或工具调用${run.produced ? '，也写出了部分回答' : ''}`, `Work already started: ${run.toolItems} command or tool calls${run.produced ? ', with a partial answer' : ''}`),
       sessionFile: rollout,
-      usage: mapUsage(run.usage),
+      usage: mainUsage,
       label: `openai-codex/${backend.model}`,
       quota: after,
     });
   }
-  ctx.checkpoint({ sessionFile: rollout, usage: mapUsage(run.usage), label: `openai-codex/${backend.model}`, report: run.text });
+  ctx.checkpoint({ sessionFile: rollout, usage: mainUsage, label: `openai-codex/${backend.model}`, report: run.text });
 
   const closingPrompt = closingPromptFor(ctx.task);
   const note = closingPrompt
@@ -725,11 +742,11 @@ async function runCodexBackend(backend, ctx) {
   return {
     sessionFile: rollout,
     report: run.text,
-    usage: mapUsage([...run.usage, ...note.usage]),
+    usage: note.usage.length ? [codexUsageSince(baseline, note.usage.at(-1))] : mainUsage,
     expertise: closing.expertise,
     backlog: closing.backlog,
     quota: finalQuota,
-    label: message(`openai-codex/${backend.model}${finalQuota ? `，订阅额度：5 小时窗口 ${finalQuota.fiveHour}%，周 ${finalQuota.weekly}%` : ''}`, `openai-codex/${backend.model}${finalQuota ? `, subscription quota: 5-hour ${finalQuota.fiveHour}%, weekly ${finalQuota.weekly}%` : ''}`),
+    label: `openai-codex/${backend.model}${finalQuota ? message('，订阅额度：', ', subscription quota: ') + codexQuotaText(finalQuota) : ''}`,
     // The role's expected traces (roles.json expected_traces) are left out before four are kept, so a
     // tester's four failing tests cannot push a real error out of the record.
     difficulties: run.commands
@@ -1389,6 +1406,7 @@ function writeResult(resultPath, data) {
 function sumUsage(list) {
   const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
   for (const u of list) {
+    if (u.unknown) return { unknown: true };
     t.input += u.input;
     t.cacheRead += u.cacheRead;
     t.cacheWrite += u.cacheWrite;

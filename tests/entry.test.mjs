@@ -314,6 +314,8 @@ describe('daemon + MCP shell + one dispatch', () => {
     assert.equal(waited.isError, false, waited.text);
     assert.match(waited.text, /^Run #\d+ ended/);
     assert.match(waited.text, /Task:.*TASK-TWO/);
+    // The fourth cumulative snapshot minus the second, including closing exactly once.
+    assert.match(waited.text, /input 1600 tokens \(cache hit 400\), output 100 tokens/);
     assert.match(waited.text, /FAKE-CODEX-ANSWER/);
     const shown = await service.waitSeat(seatId);
     assert.equal(shown.seat.state, 'done', service.log());
