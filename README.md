@@ -2,11 +2,11 @@
 
 # specialist-subagents
 
-Persistent subagent seats shared across MCP clients, with local Codex quota avoidance, zero npm runtime dependencies, and an optional rework-to-skill feedback loop.
+Switch MCP clients and pick up where the same subagent left off. Each seat keeps its task history and handoffs. Use the run ID to check which model was selected, which backends were tried and how many tokens the task used.
 
 ![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
 
-**`English` · [`简体中文`](./README.zh-CN.md)** · Spec: [`doc/PRD.md`](./doc/PRD.md)
+**`English` · [`简体中文`](./README.zh-CN.md)** · [v0.2.0 · Changelog](./CHANGELOG.md) · Spec: [`doc/PRD.md`](./doc/PRD.md)
 
 <img src="./doc/wall-preview-en.webp" width="880" alt="Live role wall with persistent specialist seats and backend controls">
 
@@ -65,14 +65,17 @@ Search uses `node tools/web-search.mjs "query"`, configured with `agentWebSearch
 
 When `hwiki` is installed, the role searches local notes first and writes newly sourced findings through `hwiki ai-note`. Otherwise it returns conclusions and source links directly; missing `hwiki` is not unfinished work.
 
-## Why Use This / Differentiators
+## Why use specialist-subagents?
 
-| Common approach | This service's boundary |
+| Task | How it works |
 | --- | --- |
-| Subagents scoped to one client's session | Shared SQLite ledger and named seats keyed by directory (`cwd`) or subject (`domain`), reusable across MCP clients. |
-| Retry after a provider rejects work | Local Codex 5-hour/weekly quota readings move high-pressure backends later before dispatch; authentication/subscription failures cool for 30 minutes, exhausted quota until reset when known. |
-| Install a runtime dependency tree | Node.js built-in `node:sqlite` and HTTP; zero npm production dependencies here. Backend CLIs are separate prerequisites. |
-| Rewrite instructions from anecdotal feedback | Optional evidence-gated skill loop: difficulties and rework feed candidates, reviewed before activation. Contract-only use works without `hskills`; roles can set `skill_loop: false`. |
+| Continue work in another client | Shared SQLite ledger and named seats keyed by directory (`cwd`) or subject (`domain`), reusable across MCP clients. |
+| Check which model handled a task | Compare `seat_start.initial_route` with the backend attempts and usage in `task_result`. |
+| Manage long sessions | The roster suggests a split at 50% context use. At 80%, the model that finished the task writes a handoff in the original session. |
+| Find past results | Finished one-shot seats leave the roster automatically. Look up their reports by run ID. |
+| Avoid hitting Codex quotas | Before dispatch, the service checks Codex’s five-hour and weekly usage and lowers its priority as quota runs low. It waits 30 minutes after authentication or subscription failures, or until a known reset time when quota runs out. |
+| Set up the service | The service uses the built-in Node.js SQLite and HTTP modules and has no npm runtime dependencies. Install the backend CLIs separately. |
+| Improve skills from review feedback | The optional skill loop proposes changes based on difficulties and rework. Review each proposal before enabling it. Roles can use their contracts alone without `hskills` or set `skill_loop: false`. |
 
 ## Architecture
 

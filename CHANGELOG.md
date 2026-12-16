@@ -1,0 +1,31 @@
+# Changelog
+
+**English · [简体中文](./CHANGELOG.zh-CN.md)** · [README](./README.md)
+
+## 0.2.0 (Unreleased)
+
+### Added
+
+- `seat_start.initial_route` shows the planned backend, model, tier and reasoning effort. Use the same run ID with `task_result` or `task_wait` to see which backends were tried and check the final usage report.
+- `pool` and `GET /pool` show running tasks and experts active in the last 30 days. The API keeps the existing `text` field and adds `running`, `active_30d` and `summary`.
+
+### Changed
+
+- At 50% context use, the roster suggests splitting the seat. Earlier compaction also triggers the hint. At 80%, the backend and model that finished the task write a handoff in the same session. If the session cannot resume, the service checks again after the next successful task.
+- The 60,000-character limit now applies only to loading history. Reaching it no longer starts a handoff.
+- Finished one-shot seats and refiners with completed reviews leave the roster automatically. The service also checks for empty seats unused for 24 hours and retired roles. Unfinished work or pending reviews keep seats open. You can still retrieve archived reports and verdicts by run ID.
+
+### Fixed
+
+- Codex usage counts only the tokens added by each run, including its closing request. Reports distinguish weekly and five-hour quotas by duration and list unverifiable usage separately from cost totals.
+- A seat writes at most one successful automatic handoff at the 80% threshold. Writing it skips Git sync, automatic commits and file moves.
+- Read-only workers get the report excerpt and review they need for a handoff when available. Recovery uses the seat’s own summary and keeps one-time merge or split notes within the existing history budget.
+- The MCP server now reports the version from `package.json` during initialization.
+
+### Upgrading from 0.1.0
+
+Let active tasks finish before restarting the daemon. Restart the MCP server in each client to load the new version. If you use one-shot seats, keep the run ID returned by `seat_start` to look up the result after archival.
+
+## [0.1.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.1.0) — 2026-12-12
+
+The first public release introduced persistent seats shared across MCP clients, multi-backend dispatch, a local role dashboard and an optional workflow for turning reviewed feedback into skills.

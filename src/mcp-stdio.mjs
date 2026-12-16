@@ -6,6 +6,7 @@
 // can use a background CLI wait or the separate blocking task_wait call.
 
 import fs from 'node:fs';
+import packageInfo from '../package.json' with { type: 'json' };
 import { CodexCompletionBridge } from './codex-completion-bridge.mjs';
 import { LEAD_TOOLS } from './lead-tools.mjs';
 import { resolveCallerTitle } from './role-contract.mjs';
@@ -26,7 +27,7 @@ const DISPATCH_DIR = path.join(ROOT, 'dispatch');
 export function resolveLang(env = process.env) { return language(env); }
 const LEAD_GUIDE = 'team-leader';
 const PROTOCOL_VERSION = '2024-11-05';
-const SERVER_INFO = { name: 'specialist-subagents', version: '0.1.0' };
+const SERVER_INFO = { name: 'specialist-subagents', version: packageInfo.version };
 const DEFAULT_PORT = 43130;
 // How long one call to the daemon may take before this shell gives up on it. Every route the tools use
 // answers in well under a second on a healthy daemon, so 30 s already means something is stuck; without

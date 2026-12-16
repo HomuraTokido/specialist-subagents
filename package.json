@@ -1,6 +1,6 @@
 {
   "name": "specialist-subagents",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Multi-backend subagent MCP orchestrator with persistent directory/domain seats and an optional evidence-gated skill-refinement loop.",
   "type": "module",
   "author": "朱鷺戸ほむら (Homura Tokido)",

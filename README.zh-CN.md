@@ -2,11 +2,11 @@
 
 # specialist-subagents
 
-跨 MCP 客户端共享长驻 subagent 座位，以本地 Codex 配额水位提前避让、零 npm 依赖 MCP 和可选返工到 skill 闭环，减少换客户端后的重复劳动。
+换了 MCP 客户端，仍能让同一个 subagent 接着做上次的任务。每个座位保留任务和交接记录。通过 run ID 可以查看派单时选了哪个模型、实际尝试过哪些后端，以及最终用了多少 token。
 
 ![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
 
-**`简体中文` · [`English`](./README.md)** · 需求以 `doc/PRD.md` 为准（[查看](./doc/PRD.md)）
+**`简体中文` · [`English`](./README.md)** · [v0.2.0 · 更新日志](./CHANGELOG.zh-CN.md) · 需求以 `doc/PRD.md` 为准（[查看](./doc/PRD.md)）
 
 <img src="./doc/wall-preview.webp" width="880" alt="实时岗位墙：长驻 specialist 座位与后端控制">
 
@@ -65,14 +65,17 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 装有 `hwiki` 时，岗位先检索本地笔记，新查到的材料通过 `hwiki ai-note` 写回。未安装时直接交回结论和来源链接，缺少 `hwiki` 不列入未完成。
 
-## 为什么用它 / 差异
+## 为什么用 specialist-subagents？
 
-| 常见做法 | 本服务的明确边界 |
+| 需求 | 服务如何处理 |
 | --- | --- |
-| subagent 随单个客户端会话结束 | 共享 SQLite 台账，按目录（`cwd`）或领域（`domain`）保留具名座位，跨 MCP 客户端复用。 |
-| 后端拒绝任务后再重试 | 派单前读取本地 Codex 5 小时 / 周配额水位，高压后端提前后移；认证或订阅受限冷却 30 分钟，配额耗尽按已知重置时间冷却。 |
-| 先安装一棵依赖树 | 只用 Node.js 内置 `node:sqlite` 与 HTTP，本仓零 npm 生产依赖；后端 CLI 另行准备。 |
-| 凭零散反馈改规则 | 可选、经证据与审核把关的 skill 闭环：困难与返工生成候选，核准后启用。未配 `hskills` 可用纯合同模式；岗位可设 `skill_loop: false`。 |
+| 换客户端继续工作 | 服务通过共享的 SQLite 台账，按目录（`cwd`）或领域（`domain`）找到原来的座位。 |
+| 核对实际使用的模型 | 将 `seat_start.initial_route` 与 `task_result` 中的后端尝试记录和用量报告对照。 |
+| 管理长会话 | 上下文占用达到 50% 时，岗位墙提示拆分。达到 80% 时，由完成任务的模型在原会话中写交接。 |
+| 查询历史结果 | 一次性任务结束后，座位自动归档，仍可凭 run ID 查询报告。 |
+| 减少 Codex 额度不足导致的失败 | 派单前检查 Codex 五小时和每周用量。剩余额度不足时，优先尝试其他后端。认证或订阅受限时暂停使用该后端 30 分钟。额度耗尽且重置时间已知时，等重置后再用。 |
+| 安装服务 | 服务使用 Node.js 内置的 SQLite 和 HTTP 模块，无需安装 npm 依赖。后端 CLI 需要单独安装。 |
+| 用验收反馈改进 skill | 服务可根据困难记录和返工情况生成改进建议，审核后再启用。未配置 `hskills` 时可只用岗位合同，也可以按岗位设置 `skill_loop: false`。 |
 
 ## 架构
 

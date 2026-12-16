@@ -42,7 +42,7 @@ export function freePort() {
 
 export function copyService(root) {
   // dispatch/ ships with the service: the MCP shell sends dispatch/team-leader.md as its instructions.
-  for (const entry of ['src', 'roles', 'roles.json', 'presets.json', 'dispatch']) {
+  for (const entry of ['src', 'package.json', 'roles', 'roles.json', 'presets.json', 'dispatch']) {
     fs.cpSync(path.join(REPO, entry), path.join(root, entry), { recursive: true });
   }
 }

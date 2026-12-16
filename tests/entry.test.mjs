@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import packageInfo from '../package.json' with { type: 'json' };
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -68,6 +69,7 @@ describe('daemon + MCP shell + one dispatch', () => {
   it('[O-1] MCP tools/list serves exactly the documented 19 tools', async () => {
     const init = await mcp.request('initialize', {});
     assert.equal(init.result.serverInfo.name, 'specialist-subagents');
+    assert.equal(init.result.serverInfo.version, packageInfo.version);
     const list = await mcp.request('tools/list', {});
     const names = list.result.tools.map((tool) => tool.name);
     assert.deepEqual([...names].sort(), TOOLS_EXPECTED, 'the tool set changed: update doc/connect.md (heading and table) and README along with this list');
