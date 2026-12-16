@@ -6,7 +6,7 @@ import { startMcp } from './lib/mcp.mjs';
 import { FAKE_SLEEPER, sleep, startService, tempDir } from './lib/sandbox.mjs';
 import { MODE, openScenario, step, t, brief } from './scenarios/driver.mjs';
 import os from 'node:os';
-import { sessionPressure, contextTokensFor, HANDOFF_NODE_LARGE_CHARS, CHARS_PER_TOKEN } from '../src/session-pressure.mjs';
+import { sessionPressure, contextTokensFor, CHARS_PER_TOKEN } from '../src/session-pressure.mjs';
 
 await describe('lifecycle', { concurrency: false }, async () => {
 // What happens to a seat that is cancelled, runs too long, or breaks the executor, against the real
@@ -255,41 +255,68 @@ describe('[C-1] daemon active hand-off', { skip: MODE !== 'fake' }, () => {
       for (const entry of writers) assert.match(entry.prompt, /上次业务报告|Previous work report/);
       return writers.length;
     }
-    return { next, append, meter, dir, nodes: async () => {
+    return { sc, seat, next, append, meter, dir, nodes: async () => {
       const { json } = await sc.service.call('GET', '/seats/' + seat.id + '?tail=200');
       return json.events.filter((e) => e.kind === 'handoff').map((e) => e.body).sort();
     } };
   }
 
-  it('combines both thresholds only after a successful save, retries on new work and never recurses', async () => {
-    const { next, append, meter, dir, nodes } = await setup();
-    append({ role: 'tool', text: 'x'.repeat(60001) });
-    meter(414201);
+  it('[C-1] retries an unsaved 80% hand-off on new work, never on the hand-off itself', async () => {
+    const { next, meter, dir, nodes } = await setup();
+    meter(662720);
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     fs.writeFileSync(dir, 'blocks directory creation', { flag: 'wx' });
     assert.equal(await next(), 1);
-    assert.deepEqual(await nodes(), [], 'failed persistence leaves both opportunities available');
+    assert.deepEqual(await nodes(), [], 'a failed save is not a success');
     fs.unlinkSync(dir);
-    assert.equal(await next(), 2, 'one retry covers both thresholds');
-    assert.deepEqual(await nodes(), ['half-context', 'large-60k']);
+    assert.equal(await next(), 2);
+    assert.deepEqual(await nodes(), ['context-80']);
     const files = fs.readdirSync(dir).filter((name) => name.endsWith('.md'));
     assert.equal(files.length, 1);
     assert.match(fs.readFileSync(path.join(dir, files[0]), 'utf8'), /delta=4/);
-    assert.equal(await next(), 2, 'neither threshold fires again');
+    assert.equal(await next(), 2, 'one successful automatic hand-off per seat');
   });
 
-  it('[L-4] ignores large log echoes and cumulative usage but hands off again for a later crossing', async () => {
-    const { next, append, meter, nodes } = await setup();
+  it('[L-4] long text does not dispatch; 50% suggests a split, 80% dispatches', async () => {
+    const { sc, seat, next, append, meter, nodes } = await setup();
+    const suggests = async () => (await sc.seats()).find(r => r.seat === seat.id).suggest_split;
     append({ type: 'event_msg', payload: { type: 'agent_message', message: 'x'.repeat(450000) } });
-    meter(44489);
-    assert.equal(await next(), 0);
     append({ role: 'tool', text: 'x'.repeat(60001) });
+    meter(414199);
+    assert.equal(await next(), 0);
+    assert.equal(await suggests(), false);
     meter(414200);
+    assert.equal(await next(), 0);
+    assert.equal(await suggests(), true);
+    meter(662719);
+    assert.equal(await next(), 0);
+    assert.deepEqual(await nodes(), []);
+    meter(662720);
     assert.equal(await next(), 1);
-    assert.deepEqual(await nodes(), ['large-60k'], 'exactly half is not over half');
-    meter(414201);
-    assert.equal(await next(), 2);
-    assert.deepEqual(await nodes(), ['half-context', 'large-60k']);
+    assert.deepEqual(await nodes(), ['context-80']);
+  });
+
+  it('[C-1] continues the successful fallback, not the original preference or a new default', async () => {
+    const { sc, seat, next, append, meter } = await setup();
+    // The sandbox has no Grok. The fallback CLI resolves a model alias.
+    // A new dispatch with the default settings would use a different model.
+    await sc.setBackend('grok');
+    append({ type: 'turn_context', payload: { model: 'resolved-review-model' } });
+    meter(662720);
+    const mark = sc.sql('SELECT max(seq) AS seq FROM events')[0].seq;
+    assert.equal(await next(), 1);
+    const attempts = sc.sql("SELECT body FROM events WHERE seat=? AND kind='backend_attempt' AND seq>? ORDER BY seq", seat.id, mark);
+    assert.equal(attempts.length, 3, JSON.stringify(attempts));
+    assert.match(attempts[0].body, /^grok\//);
+    assert.match(attempts[1].body, /^codex\//);
+    assert.equal(attempts[2].body, attempts[1].body.replace(/^codex\/[^@]+/, 'codex/resolved-review-model'));
+    const calls = fs.readFileSync(sc.service.env.FAKE_CODEX_CALLS, 'utf8').trim().split('\n').map(JSON.parse);
+    const args = calls.at(-1).args;
+    assert.equal(args[args.indexOf('-m') + 1], 'resolved-review-model');
+    assert.ok(args.includes('resume'));
+    const [writer] = sc.sql('SELECT load, session_file FROM runs WHERE seat=? ORDER BY id DESC LIMIT 1', seat.id);
+    assert.equal(writer.load, 'resumed');
+    assert.equal(writer.session_file, seat.session_file);
   });
 });
 
@@ -562,7 +589,18 @@ it('[L-4] a session past half the backend window suggests a split by length', ()
   assert.equal(p.suggest, true);
 });
 
-it('the 60k-char active hand-off node threshold is the C-1 budget', () => {
-  assert.equal(HANDOFF_NODE_LARGE_CHARS, 60_000);
+it('[L-4] counts the latest Antigravity request, including cached tokens, only once', () => {
+  const dir = path.join(scratch, '11111111-2222-3333-4444-555555555555', '.system_generated', 'logs');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'transcript.jsonl');
+  const step = (input, cached) => JSON.stringify({
+    type: 'PLANNER_RESPONSE', model: 'review-model', input_tokens: input, cache_read_tokens: cached, output_tokens: 100,
+  }) + '\n';
+  fs.writeFileSync(file, step(500000, 299900));
+  assert.equal(sessionPressure(file).handoffDue, true);
+  assert.equal(sessionPressure(file).lastModel, 'review-model');
+  fs.appendFileSync(file, step(100, 399800));
+  assert.equal(sessionPressure(file).suggest, false);
+  assert.equal(sessionPressure(file).handoffDue, false);
 });
 });

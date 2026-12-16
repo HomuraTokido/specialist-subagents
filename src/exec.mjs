@@ -19,6 +19,7 @@ import { contractChanged, contractEventText, contractNoticeText, runContract } f
 import { message } from './presets.mjs';
 import { runSkill, skillEventText, skillNoticeText, skillSegmentText } from './skill-loop.mjs';
 import { sessionKind } from './session-kind.mjs';
+import { sessionPressure } from './session-pressure.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RUN_DIR = path.join(ROOT, '.data', 'run');
@@ -1242,6 +1243,9 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
     // C-6: this run's row in the runs table, and what the service expected of the load when it started.
     let runId = adopted ? adopted.runId : null;
     let loadExpected = null;
+    // Attempts are indices into this daemon's frozen plan. The last attempt
+    // that completed normally owns the session, even after a fallback.
+    let attempted = null;
     let runRowDone = false;
     let reportPath = null;
     // C-3: a fork's records go to its expert, and the fork itself is closed when its run ends.
@@ -1395,6 +1399,21 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
       } catch {
         report = null;
       }
+      // Reject a backend that silently started a different session. Keep
+      // the seat's previous session and leave the hand-off eligible to retry.
+      if (plan?.resumeFile && !killed()) {
+        const sameSession = report?.sessionFile === plan.resumeFile && report.load === 'resumed';
+        const observed = sameSession && sessionPressure(plan.resumeFile).lastModel;
+        const changed = model => model && model !== plan.chain[0].model;
+        if (!sameSession || changed(observed) || changed(report.actualModel)) {
+          if (report) report.sessionFile = null;
+          if (state === 'done') {
+            state = 'failed';
+            exitCode = exitCode || 1;
+            recordQuietly(seat, 'error', message('自动交接无法沿用原模型和会话', 'Automatic hand-off could not resume the original model and session'));
+          }
+        }
+      }
       // The runner's final answer, kept apart from the stdout lines (where it sits between tool-call
       // echoes) in a file of its own next to the ledger: task_result and seat_show read it back, and
       // hand its path to a caller whose budget it exceeds (2026-10-01). Written before the exit event,
@@ -1518,6 +1537,11 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
         state: run.cancelMode === 'close' ? 'closed' : run.cancelMode === 'task' ? 'done' : state,
         exitCode,
         followUp,
+        continuation: !writingHandoff && !killed() && attempted && report?.sessionFile &&
+          !report.error && !report.takeover ? {
+            backend: { ...attempted, model: report.actualModel || attempted.model },
+            sessionFile: report.sessionFile,
+          } : null,
         stdout: stdoutCapture.value(),
         stderr: `${stderrCapture.value()}${extraStderr}`,
       });
@@ -1936,6 +1960,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           if (settled || msg?.type !== 'backend_attempt' || !Number.isInteger(msg.index)) return;
           const step = plan.chain[msg.index];
           if (!step) return;
+          attempted = step;
           recordQuietly(seat, 'backend_attempt', `${step.kind}/${step.model}${step.effort ? '@' + step.effort : ''}`);
         });
         run.pid = child.pid ?? null;

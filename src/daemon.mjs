@@ -14,7 +14,7 @@ import { runPost, closeSeatNow, cancelRunNow, resolveSeatCwd } from './exec.mjs'
 import { pidAlive } from './proc.mjs';
 import { assertRoleSpecs } from './role-contract.mjs';
 import * as skillLoop from './skill-loop.mjs';
-import { sessionPressure, HANDOFF_NODE_LARGE_CHARS } from './session-pressure.mjs';
+import { sessionPressure } from './session-pressure.mjs';
 import { handoffTitles, missingHandoffNote, missingHandoffSections } from './handoff-doc.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -167,7 +167,7 @@ function dispatchPlan(role) {
 
 // Admission control for both spawn routes: refuse over the limit, otherwise hand back the seat id
 // (available synchronously) and the run's promise.
-function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null }, writingHandoff = false) {
+function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null }, { writingHandoff = false, continuation = null } = {}) {
   const limit = concurrencyLimit();
   const running = runningNow();
   if (running >= limit) {
@@ -179,7 +179,13 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     err.payload = { error: err.message, limit, running };
     throw err;
   }
-  const plan = dispatchPlan(role);
+  // An automatic hand-off is part of the completed run. Do not re-read
+  // routing preferences, try a different tier or build a fallback chain.
+  const plan = continuation ? {
+    chain: [continuation.backend],
+    notes: [message('自动交接沿用原任务', 'Automatic hand-off on the original backend')],
+    resumeFile: continuation.sessionFile,
+  } : dispatchPlan(role);
   let seat = null;
   let opened = null;
   inFlight += 1;
@@ -304,13 +310,13 @@ function poolSnapshot(lang = 'en') {
 
 // Only internal callers can mark a run as a hand-off. A client-provided
 // owner string must not suppress a normal task's pending notes or profile.
-async function dispatchHandoffRun({ role, seat, prompt }) {
+async function dispatchHandoffRun({ role, seat, prompt, continuation = null }) {
   try {
     const row = store.seatById(seat);
     if (row.state === 'running' || row.state === 'open' || row.state === 'closed') {
       throw new Error(message(`座位 ${seat} 当前无法写交接（${row.state}）`, `Seat ${seat} cannot write a hand-off (${row.state})`));
     }
-    const { opened, pending } = admit({ role, seat, task: prompt, owner: 'handoff' }, true);
+    const { opened, pending } = admit({ role, seat, task: prompt, owner: 'handoff' }, { writingHandoff: true, continuation });
     const outcome = await pending;
     // Never accept a cancelled run restored to 'done', a preview, or a
     // different task's report. All three writers require a complete document.
@@ -414,22 +420,23 @@ async function splitSeats({ seat, parts }) {
   return { seat: original.id, parts: created };
 }
 
-// C-1. Take both measurements at the end of the business task. Writing a
-// handoff (including merge/split) is not new work, even if it grows the log.
+// Only a completed business run supplies a continuation. Hand-offs cannot recurse.
 async function maybeWriteHandoff(result) {
-  if (!result?.seat || result.state !== 'done' || result.exitCode !== 0) return;
+  const continuation = result?.continuation;
+  if (!continuation || result.state !== 'done' || result.exitCode !== 0) return;
   const row = store.seatById(result.seat);
-  if (!row?.session_file || row.state !== 'done' || row.fork || row.owner === 'handoff') return;
-  const { chars, overHalf } = sessionPressure(row.session_file);
-  const nodes = [];
-  if (chars > HANDOFF_NODE_LARGE_CHARS && !store.handoffNodeDone({ seat: row.id, node: 'large-60k' })) nodes.push('large-60k');
-  if (overHalf && !store.handoffNodeDone({ seat: row.id, node: 'half-context' })) nodes.push('half-context');
-  if (!nodes.length) return;
-
-  // Use the exact run, not the seat's last report or its truncated preview.
-  // A cancelled run can return the seat to 'done' without completing the task.
+  if (!row || row.state !== 'done' || row.fork || row.session_file !== continuation.sessionFile) return;
+  store.rememberWindow(row.id, row.session_file, continuation.backend.context_tokens);
+  const node = 'context-80';
+  if (store.handoffNodeDone({ seat: row.id, node })) return;
+  if (!fs.existsSync(row.session_file)) return;
+  const pressure = sessionPressure(row.session_file, continuation.backend.context_tokens);
+  if (!pressure.handoffDue) return;
+  // Some CLIs report the resolved model in the session rather than stdout.
+  const backend = pressure.lastModel
+    ? { ...continuation.backend, model: pressure.lastModel } : continuation.backend;
   const written = await dispatchHandoffRun({
-    role: row.role, seat: row.id,
+    role: row.role, seat: row.id, continuation: { ...continuation, backend },
     prompt: `（服务消息，不是新任务）写交接：请把当前进展写成交接文档，四节标题依次是 ${handoffTitles()}。`,
   });
   if (!written.ok) throw new Error(written.error);
@@ -439,9 +446,7 @@ async function maybeWriteHandoff(result) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${handoffStamp()}.md`);
   fs.writeFileSync(file, body + '\n', { flag: 'wx' });
-  store.inTransaction(() => {
-    for (const node of nodes) store.recordEvent({ seat: row.id, kind: 'handoff', body: node });
-  });
+  store.recordEvent({ seat: row.id, kind: 'handoff', body: node });
 }
 
 // Background posts nobody talks to (the librarian that keeps Hwiki's AI area tidy) run on a timer
@@ -738,7 +743,7 @@ export async function route(req, res) {
       const rows = store.listSeatsCompact({ state: state || null, cwd: url.searchParams.get('cwd') || null, domain: url.searchParams.get('domain') || null, role: url.searchParams.get('role') || null }, lang);
       // L-4 (2026-10-11): the roster line flags experts whose session has grown too long to keep as one.
       for (const row of rows) {
-        try { row.suggest_split = sessionPressure(row.session_file).suggest; } catch { row.suggest_split = false; }
+        try { row.suggest_split = store.suggestsSplit(row.seat, row.session_file); } catch { row.suggest_split = false; }
       }
       return send(res, 200, rows);
     }

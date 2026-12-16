@@ -454,6 +454,9 @@ async function main() {
   };
 
   const resumesSession = Boolean(sessionFileEnv && fs.existsSync(sessionFileEnv));
+  if (process.env.SPECIALIST_SEAT_REQUIRE_RESUME === '1' && !resumesSession) {
+    throw new Error(message('原会话已不可用，跳过自动交接', 'Original session unavailable; skipping automatic hand-off'));
+  }
   const sessionManager = resumesSession
     ? SessionManager.open(sessionFileEnv)
     : SessionManager.create(cwd, sessionDirEnv);

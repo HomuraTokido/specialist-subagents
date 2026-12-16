@@ -13,7 +13,7 @@ import { equivalentCost } from './pricing.mjs';
 import { pidAlive } from './proc.mjs';
 import { expectedRule } from './expected-traces.mjs';
 import { language, message } from './presets.mjs';
-import { sessionPressure } from './session-pressure.mjs';
+import { contextTokensFor, sessionPressure } from './session-pressure.mjs';
 import { callerLabel } from './role-contract.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1760,9 +1760,29 @@ export function setSeatTopic({ seat, topic = null } = {}) {
   return seatRow(database.prepare('SELECT * FROM seats WHERE id = ?').get(seat));
 }
 
-// C-1's active hand-off nodes (2026-10-11): whether the seat has already recorded a 'handoff' event
-// for one node (a session that passed 60000 chars, or one that passed half the backend context), so the
-// service writes each node's hand-off at most once.
+// The roster must use the same configured window as the automatic writer.
+// Only a non-default limit or a change to a prior override needs a ledger entry.
+function windowOverride(seat, file) {
+  const event = conn().prepare(
+    "SELECT body FROM events WHERE seat=? AND kind='context_window' ORDER BY seq DESC LIMIT 1"
+  ).get(seat);
+  if (!event) return null;
+  const saved = JSON.parse(event.body);
+  return saved.file === file ? saved.tokens : null;
+}
+
+export function rememberWindow(seat, file, tokens) {
+  if (!Number.isSafeInteger(tokens) || tokens <= 0) return;
+  if ((windowOverride(seat, file) ?? contextTokensFor(file)) !== tokens) {
+    recordEvent({ seat, kind: 'context_window', body: JSON.stringify({ file, tokens }) });
+  }
+}
+
+export function suggestsSplit(seat, file) {
+  return Boolean(file && sessionPressure(file, windowOverride(seat, file)).suggest);
+}
+
+// Count only a completed automatic hand-off for the requested threshold.
 export function handoffNodeDone({ seat, node } = {}) {
   if (!seat || !node) throw new Error('handoffNodeDone: seat and node are required');
   const row = conn()
@@ -2414,7 +2434,7 @@ function wallCard(database, rows, visits) {
       const seen = visits.get(row.id);
       const last = seen ? database.prepare("SELECT seq, body, at FROM events WHERE seat = ? AND kind = 'task' ORDER BY seq DESC LIMIT 1").get(row.id) : null;
       let suggest = false;
-      try { suggest = Boolean(row.session_file && sessionPressure(row.session_file).suggest); } catch { suggest = false; }
+      try { suggest = suggestsSplit(row.id, row.session_file); } catch { suggest = false; }
       card.experts.push({
         seat: row.id,
         name: row.name ?? null,

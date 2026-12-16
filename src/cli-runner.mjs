@@ -857,7 +857,7 @@ async function grokRun(bin, backend, ctx, resumeId, prompt) {
   const text = typeof out?.text === 'string' ? out.text : '';
   const structuredErr = (typeof out?.error === 'string' && out.error.trim()) || (typeof out?.message === 'string' && out.message.trim()) || '';
   const error = res.code !== 0 || !text || out?.is_error ? structuredErr || lastLines(res.stderr) || lastLines(res.stdout) || message(`grok 退出码 ${res.code}`, `grok exit code ${res.code}`) : null;
-  return { text, id: out?.sessionId ?? resumeId, usage: out?.usage ?? null, cost: out?.total_cost_usd ?? null, error };
+  return { text, id: out?.sessionId ?? resumeId, actualModel: typeof out?.model === 'string' ? out.model : null, usage: out?.usage ?? null, cost: out?.total_cost_usd ?? null, error };
 }
 
 // Grok's one-shot JSON does not list tool calls, so "did it work" is read from what it billed: a
@@ -915,6 +915,7 @@ async function runGrokBackend(backend, ctx) {
   const equivalent = [run.cost, note.cost].filter((c) => typeof c === 'number').reduce((a, b) => a + b, 0);
   return {
     sessionFile: run.id ? grokSessionFile(run.id) : null,
+    actualModel: run.actualModel,
     report: run.text,
     usage,
     expertise: closing.expertise,
@@ -1088,6 +1089,7 @@ async function runClaudeBackend(backend, ctx) {
   const equivalent = priced.every((c) => c !== null) ? priced.reduce((a, b) => a + b, 0) : null;
   return {
     sessionFile: run.id ? claudeSessionFile(run.id) : null,
+    actualModel: model,
     report: run.text,
     usage,
     expertise: closing.expertise,
@@ -1236,6 +1238,7 @@ async function agyRun(bin, backend, ctx, resumeId, prompt, echo) {
   const args = agyArgs({ model: backend.model, effort: backend.effort, unattended: agyUnattended(ctx.tools), resumeId });
   const userEvent = { event: 'user', message: { content: resumeId ? prompt : `${AGY_SEAT_NOTE}\n\n${prompt}` } };
   let result = null;
+  let actualModel = null;
   let id = resumeId;
   let toolCalls = 0;
   const toolErrors = [];
@@ -1255,6 +1258,7 @@ async function agyRun(bin, backend, ctx, resumeId, prompt, echo) {
       else if (ev?.event === 'result') result = ev.result ?? null;
       else if (ev?.event === 'step_update') {
         const step = ev.step_update ?? {};
+        if (step.state === 'DONE' && typeof step.model === 'string' && step.model.trim()) actualModel = step.model.trim();
         if (step.state === 'DONE' && step.usage) steps.push(step.usage);
         if (step.step_type === 'tool' && step.state === 'DONE') {
           toolCalls += 1;
@@ -1271,7 +1275,7 @@ async function agyRun(bin, backend, ctx, resumeId, prompt, echo) {
     ? result?.error || lastLines(res.stderr) || (result?.status ? message(`agy 结束状态 ${result.status}`, `agy final status ${result.status}`) : message(`agy 退出码 ${res.code}`, `agy exit code ${res.code}`))
     : null;
   const usage = steps.length ? steps : resumeId || !result?.usage ? [] : [result.usage];
-  return { text, id: result?.conversation_id || id, usage, error, toolCalls, toolErrors };
+  return { text, id: result?.conversation_id || id, actualModel, usage, error, toolCalls, toolErrors };
 }
 
 async function runAntigravityBackend(backend, ctx) {
@@ -1289,7 +1293,7 @@ async function runAntigravityBackend(backend, ctx) {
     cacheWrite: 0,
     output: u.output_tokens ?? 0,
   }));
-  const label = `google-antigravity/${backend.model}`;
+  const label = `google-antigravity/${run.actualModel || backend.model}`;
   if (run.error) {
     const reason = String(run.error).slice(0, 120);
     if (!run.toolCalls) return failure(message(`antigravity 没跑起来（${reason}）`, `antigravity did not start (${reason})`));
@@ -1309,10 +1313,11 @@ async function runAntigravityBackend(backend, ctx) {
     : { text: '', id: run.id, usage: [], error: message('收尾依据不可用', 'Closing evidence unavailable') };
   const closing = note.error ? { expertise: '', backlog: null } : splitClosing(note.text);
   const usage = mapUsage([...run.usage, ...note.usage]);
-  const priced = usage.map((u) => equivalentCost(backend.model, u));
+  const priced = usage.map((u) => equivalentCost(run.actualModel || backend.model, u));
   const equivalent = priced.length && priced.every((c) => c !== null) ? priced.reduce((a, b) => a + b, 0) : null;
   return {
     sessionFile: agySessionFile(run.id),
+    actualModel: run.actualModel,
     report: run.text,
     usage,
     expertise: closing.expertise,
@@ -1391,6 +1396,7 @@ function runPi(opts, ctx, reasons, backend) {
         env: {
           ...process.env,
           SPECIALIST_SEAT_SESSION_FILE: piSession ?? '',
+          SPECIALIST_SEAT_REQUIRE_RESUME: ctx.requireResume ? '1' : '',
           // C-1: how this run's session was loaded, which seat-runner writes into its result file; and C-4:
           // the tokens pi keeps free before it compacts.
           SPECIALIST_SEAT_LOAD: ctx.load,
@@ -1649,6 +1655,9 @@ async function main() {
     ctx.resumePrompt = withBackendNote(note, baseResumePrompt);
     // pi's session files are the ones sessionKind() calls 'pi'; DeepSeek is the backend that continues them.
     const resumes = ctx.previous?.kind === (backend.kind === 'deepseek' ? 'pi' : backend.kind);
+    if (plan.resumeFile && (!resumes || ctx.previousSession !== plan.resumeFile || !fs.existsSync(plan.resumeFile))) {
+      throw new Error(message('原会话已不可用，跳过自动交接', 'Original session unavailable; skipping automatic hand-off'));
+    }
     // C-1: how this run's session is loaded: the backend continues the log (resumed), a fresh session is
     // given the previous log as text or the seat's expertise note (loaded), or it starts with nothing (fresh).
     ctx.load = resumes ? 'resumed' : handoff && !fresh ? 'loaded' : 'fresh';
@@ -1656,6 +1665,7 @@ async function main() {
     if (backend.kind === 'deepseek') {
       process.stdout.write(message(`（装载方式：${ctx.load}）\n`, `(Loading mode: ${ctx.load})\n`));
       ctx.backendNote = note;
+      ctx.requireResume = Boolean(plan.resumeFile);
       process.exitCode = await runPi(opts, ctx, reasons, backend);
       return;
     }
@@ -1675,7 +1685,7 @@ async function main() {
       const changes = changedFiles(ctx.cwd, snapshot);
       // Stopped by the model's safety filter: carried on once, from what is on disk, by a session that
       // has none of this seat's history (takeOver).
-      if (outcome.refused) {
+      if (outcome.refused && !plan.resumeFile) {
         process.exitCode = await takeOver({ opts, ctx, plan, roles, preamble, outcome, changes, snapshot, reasons, resultPath });
         return;
       }
@@ -1702,6 +1712,7 @@ async function main() {
     }
     writeResult(resultPath, {
       sessionFile: outcome.sessionFile,
+      actualModel: outcome.actualModel,
       report: outcome.report ?? '',
       tokens: sumUsage(outcome.usage),
       // Subscription quota, not money: no cost, so the ledger prints tokens and the label only.

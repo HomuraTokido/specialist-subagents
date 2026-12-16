@@ -152,7 +152,7 @@ For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `S
 
 ## Core Mechanisms
 
-Handoffs keep the recent history that fits, then remove repeated closing questions. The original log stays intact. A seat writes one handoff per threshold (over 60,000 characters of conversation or over half the context window). Crossing both at once produces one document. A failed handoff can retry after the next task.
+At 50% context use, the roster suggests splitting the seat. An earlier compaction also triggers this hint. At 80%, the service asks the backend and model that completed the task to write a handoff in the same session. If that session cannot resume, it waits for the next successful task. Each seat writes at most one successful automatic handoff at this threshold. Usage comes from the latest request when available, otherwise from a text estimate. The 60,000-character budget only limits history loading.
 
 - **Continuity and forks** (`src/exec.mjs`, `src/closing.mjs`): every run records session resumption, record loading, or fresh creation. Recent records, `SPECIALIST_SEAT_HANDOFF_FILE`, and directory-change summaries accompany tasks. Contract/skill updates appear through `resume-notice.md`. A busy seat or explicit `fork` creates a parallel fork; its records rejoin the parent and it closes. Long tasks travel through `task.md` to avoid command-line limits.
 - **Asynchronous process-tree cleanup and orphan adoption** (`src/proc.mjs`): Windows uses asynchronous `taskkill /PID <pid> /T /F`; POSIX terminates process groups without blocking the event loop. Daemon restart adopts still-live recorded processes and completes normal closing.
