@@ -4,7 +4,7 @@
 
 换了 MCP 客户端，仍能让同一个 subagent 接着做上次的任务。每个座位保留任务和交接记录。通过 run ID 可以查看派单时选了哪个模型、实际尝试过哪些后端，以及最终用了多少 token。
 
-![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
+![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MITNC-1.0](https://img.shields.io/badge/code_license-MITNC--1.0-green)
 
 **`简体中文` · [`English`](./README.md)** · [v0.2.0 · 更新日志](./CHANGELOG.zh-CN.md) · 需求以 `doc/PRD.md` 为准（[查看](./doc/PRD.md)）
 
@@ -151,7 +151,7 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 **语言说明：** `roles/*.md` 提示词合同刻意保持中文，作为真实生产工程样本。Web UI（`?lang=en|zh`）、CLI、MCP instructions、`dispatch/*.md` 与 `doc/connect.md` 默认英文；`SPECIALIST_SUBAGENTS_LANG=zh` 提供中文模式，网页顶栏 `EN / 中文` 可切换。中文指南位于 `dispatch/zh-CN/` 与 `doc/connect.zh-CN.md`。
 
-岗位墙默认用 **PR** 表示 Product。可以添加 `assets/roles/product.png` 自定义立绘。8 张默认演示立绘位于 `assets/roles/<role>.png`，由作者用 `GPT Image 2.5` 制作；`leader.png` 三位模型拟人形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)。用自己的图片覆盖同名文件、刷新浏览器即可生效，无需重启。立绘与 `doc/wall-preview*.webp` 截图不在根目录 MIT 许可范围内，单独限定非商业用途，见[许可](#许可)、[NOTICE](./NOTICE) 与 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md)。
+岗位墙默认用 **PR** 表示 Product。可以添加 `assets/roles/product.png` 自定义立绘。8 张默认演示立绘位于 `assets/roles/<role>.png`，由作者用 `GPT Image 2.5` 制作；`leader.png` 三位模型拟人形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)。用自己的图片覆盖同名文件、刷新浏览器即可生效，无需重启。立绘与 `doc/wall-preview*.webp` 截图不在根目录 MITNC-1.0 许可范围内，单独限定非商业用途，见[许可](#许可)、[NOTICE](./NOTICE) 与 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md)。
 
 代码字体优先使用已安装的 Maple Mono CN，或 `assets/fonts/maple/` 下的 `MapleMono-CN-Regular.ttf` / `MapleMono-CN-Medium.ttf`，缺省回退系统等宽字体。`assets/fonts/maple/*.ttf` 已 gitignore，干净克隆不带这些字体。
 
@@ -294,4 +294,4 @@ node --test --test-concurrency=4 "tests/**/*.test.mjs"
 
 ## 许可
 
-代码与文档采用 [MIT](./LICENSE)。作者用 `GPT Image 2.5` 制作的默认立绘（`assets/roles/*.png`）及 `doc/wall-preview*.webp` 中的岗位肖像不在根目录 MIT 许可覆盖范围内，具体条款与致谢以 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) 为准（亦见 [NOTICE](./NOTICE)）：**仅供非商业界面演示**，`leader.png` 角色形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)；商业分发或二次打包须替换或移除。
+代码与文档采用 [MITNC-1.0](./LICENSE)。作者用 `GPT Image 2.5` 制作的默认立绘（`assets/roles/*.png`）及 `doc/wall-preview*.webp` 中的岗位肖像不在根目录 MITNC-1.0 许可覆盖范围内，具体条款与致谢以 [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) 为准（亦见 [NOTICE](./NOTICE)）：**仅供非商业界面演示**，`leader.png` 角色形象设定致谢 [ZipZipPipe](https://space.bilibili.com/4168597)；商业分发或二次打包须替换或移除。

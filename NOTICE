@@ -1,10 +1,10 @@
 Asset Notice
 
-Code and documentation in this repository are licensed under the MIT License in
+Code and documentation in this repository are licensed under the MITNC-1.0 License in
 the root LICENSE file.
 
 The default demo portraits in assets/roles/*.png and the role portraits visible
-in doc/wall-preview*.webp are outside the scope of the root MIT LICENSE and are
+in doc/wall-preview*.webp are outside the scope of the root MITNC-1.0 LICENSE and are
 governed by assets/roles/LICENSE.md (non-commercial interface demonstration
 only; character concepts in leader.png credit ZipZipPipe at
 https://space.bilibili.com/4168597).

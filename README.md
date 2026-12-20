@@ -4,7 +4,7 @@
 
 Switch MCP clients and pick up where the same subagent left off. Each seat keeps its task history and handoffs. Use the run ID to check which model was selected, which backends were tried and how many tokens the task used.
 
-![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MIT](https://img.shields.io/badge/code_license-MIT-green)
+![Node >= 22.19.0](https://img.shields.io/badge/Node-%3E%3D22.19.0-339933) ![Zero npm deps](https://img.shields.io/badge/npm_deps-0-blue) ![Windows · macOS · Linux](https://img.shields.io/badge/platform-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-blue) ![Code license: MITNC-1.0](https://img.shields.io/badge/code_license-MITNC--1.0-green)
 
 **`English` · [`简体中文`](./README.zh-CN.md)** · [v0.2.0 · Changelog](./CHANGELOG.md) · Spec: [`doc/PRD.md`](./doc/PRD.md)
 
@@ -151,7 +151,7 @@ Adding a role requires `roles/<role>.md`, a matching `roles/<role>.VERSION`, and
 
 **Language note:** `roles/*.md` prompt contracts are intentionally kept unchanged in Chinese as authentic production engineering samples. The Web UI (`?lang=en|zh`), CLI, MCP instructions, `dispatch/*.md`, and `doc/connect.md` default to English. Set `SPECIALIST_SUBAGENTS_LANG=zh` for Chinese mode, or use the header `EN / 中文` toggle. Chinese guides live in `dispatch/zh-CN/` and `doc/connect.zh-CN.md`.
 
-Product uses the initials **PR** on the dashboard unless you supply `assets/roles/product.png`. The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits and `doc/wall-preview*.webp` screenshots have a separate noncommercial scope outside the root MIT license; see [License](#license), [NOTICE](./NOTICE), and [assets/roles/LICENSE.md](./assets/roles/LICENSE.md).
+Product uses the initials **PR** on the dashboard unless you supply `assets/roles/product.png`. The eight demo portraits in `assets/roles/<role>.png` were made by the author with `GPT Image 2.5`; the three model personifications in `leader.png` credit [ZipZipPipe](https://space.bilibili.com/4168597). Replace same-name images and refresh the browser; no daemon restart is needed. Portraits and `doc/wall-preview*.webp` screenshots have a separate noncommercial scope outside the root MITNC-1.0 license; see [License](#license), [NOTICE](./NOTICE), and [assets/roles/LICENSE.md](./assets/roles/LICENSE.md).
 
 Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `MapleMono-CN-Medium.ttf` in `assets/fonts/maple/`, falling back to system monospace. `assets/fonts/maple/*.ttf` is gitignored and absent from a clean clone.
 
@@ -294,4 +294,4 @@ node --test --test-concurrency=4 "tests/**/*.test.mjs"
 
 ## License
 
-Code and documentation use [MIT](./LICENSE). The author's `GPT Image 2.5` demo portraits (`assets/roles/*.png`) and role portraits visible in `doc/wall-preview*.webp` are outside the scope of the root MIT license and are governed by [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) (see also [NOTICE](./NOTICE)): **noncommercial interface demonstration only**, with character concepts in `leader.png` crediting [ZipZipPipe](https://space.bilibili.com/4168597); replace or remove them for commercial redistribution or repackaging.
+Code and documentation use [MITNC-1.0](./LICENSE). The author's `GPT Image 2.5` demo portraits (`assets/roles/*.png`) and role portraits visible in `doc/wall-preview*.webp` are outside the scope of the root MITNC-1.0 license and are governed by [assets/roles/LICENSE.md](./assets/roles/LICENSE.md) (see also [NOTICE](./NOTICE)): **noncommercial interface demonstration only**, with character concepts in `leader.png` crediting [ZipZipPipe](https://space.bilibili.com/4168597); replace or remove them for commercial redistribution or repackaging.
