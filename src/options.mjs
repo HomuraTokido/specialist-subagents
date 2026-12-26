@@ -64,6 +64,10 @@ export function readPreferences(dir = root) {
     throw new Error('preferences.json must contain an object');
   }
   for (const [key, value] of Object.entries(values)) {
+    if (key === 'language') {
+      if (value !== 'en' && value !== 'zh') throw new Error('preferences.json: language must be en or zh');
+      continue;
+    }
     if (key === 'roles') {
       validateRoles(value);
       continue;
@@ -77,6 +81,7 @@ export function readPreferences(dir = root) {
 // File preferences are stable for the process lifetime. Explicit environment
 // overrides are read on each call, including the environment passed to a child.
 const defaults = readPreferences();
+export const defaultLanguage = defaults.language ?? 'en';
 
 export function rolePreferences(dir = root) {
   const values = path.resolve(dir) === path.resolve(root) ? defaults : readPreferences(dir);

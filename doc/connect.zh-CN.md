@@ -179,7 +179,7 @@ MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调�
 
 Antigravity 的 MCP 配置位于 `~/.gemini/config/mcp_config.json`（部分版本用 `~/.gemini/antigravity/mcp_config.json`）。无头 MCP 调用还需要 `~/.gemini/config/config.json` 中 `userSettings.globalPermissionGrants.allow` 的具体授权，例如 `mcp(specialist-subagents/seat_start)`；leader 需要 `src/lead-tools.mjs` 列出的全部工具授权。无人值守权限模式跳过授权检查，但仍需登记 MCP 服务。
 
-三种系统的看门狗安装入口：Windows `pwsh -File tools/install-watchdog.ps1 -Install`；macOS `sh tools/install-watchdog.sh`，模板 `tools/watchdog.plist`；Linux `sh tools/install-watchdog-linux.sh`。从普通用户终端安装。
+三种系统的看门狗安装入口：Windows `pwsh -File tools/install-watchdog.ps1 -Install`；macOS `sh tools/install-watchdog.sh`，模板 `tools/watchdog.plist`；Linux `bash tools/install-watchdog-linux.sh --install`。从普通用户终端安装。
 
 `GET /` 返回 HTML 岗位墙，`GET /wall` 返回 JSON。启用 SPECIALIST_SUBAGENTS_TOKEN 后，除 GET /health 外的请求均需 Bearer 请求头，普通浏览器地址栏不能附带该头；可用已认证本地代理或 HTTP 客户端。CLI/MCP 自动附带配置的 token。
 

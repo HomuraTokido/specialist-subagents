@@ -147,7 +147,7 @@ function watchdogNote() {
         + message(`所以服务多半会在一分钟内自己回来；这次没连上，说明它刚掉线，或者看门狗本身没在跑（systemctl --user status specialist-subagents-watchdog）。看门狗的记录在 ${watchdogLog}。`, `The service may return within a minute; check systemctl --user status specialist-subagents-watchdog if it does not. Watchdog log: ${watchdogLog}. `);
     }
     return message('这台机器没有装看门狗（~/.config/systemd/user 里没有 specialist-subagents-watchdog.service），没有任何东西会自动把服务拉起来。', 'No watchdog is installed (~/.config/systemd/user/specialist-subagents-watchdog.service is absent); nothing will start the service automatically. ')
-      + message(`装它：bash "${path.join(ROOT, 'tools', 'install-watchdog-linux.sh')}"。`, `Install it: bash "${path.join(ROOT, 'tools', 'install-watchdog-linux.sh')}". `);
+      + message(`装它：bash "${path.join(ROOT, 'tools', 'install-watchdog-linux.sh')}" --install。`, `Install it: bash "${path.join(ROOT, 'tools', 'install-watchdog-linux.sh')}" --install. `);
   }
   return message('这个系统上没有现成的看门狗安装脚本（只有 Windows、macOS 和 Linux 的），没有任何东西会自动把服务拉起来。', 'No watchdog installer is available for this OS (Windows, macOS, and Linux only); nothing will start the service automatically. ');
 }
@@ -276,10 +276,19 @@ const toolsForHost = () => [
     name: 'seat_start',
     description: [
       'Hand a task to a role. Returns the seat, run and initial_route (planned backend and model, or null for a custom runner). Read task_result for actual execution after fallback.',
-      hostWaitHint() ?? 'If the host has completion notification integration, continue other work or end this turn; the host notifies or wakes you when the run ends, then use task_result. No separate wait is needed. Only clients without that integration use a background CLI wait or task_wait: in Claude Code, start `node <this repo>/bin/specialist-subagents.mjs wait <seat>` as a background Bash command (run_in_background) and go on with other work; the host wakes you with its output when the command ends (the reply\'s `next` gives the exact command). If background commands are unavailable, use task_wait. Do not poll seat_show, seat_list, task_result or other status tools to wait.',
+      hostWaitHint() ?? message(
+        '保留本次返回的 run。宿主支持完成通知时，继续其他工作或结束本轮，收到通知或被唤醒后用 task_result（run=<run>）取报告。无需另开等待。没有完成通知时，Claude Code 可用 Bash 的 run_in_background 运行 node <this repo>/bin/specialist-subagents.mjs wait <run>（完整命令见返回的 next），命令结束后宿主会唤醒你并带回报告。不能后台运行命令时用 task_wait（run=<run>）。只有没有单号时才用 seat。不要轮询状态。',
+        'Keep the returned run number. If your host supports completion notifications, continue other work or end this turn. When notified or woken, use task_result (run=<run>). No separate wait is needed. Without notifications, Claude Code can run node <this repo>/bin/specialist-subagents.mjs wait <run> in Bash with run_in_background (see next for the exact command). The host wakes you with the report when the command ends. If background commands are unavailable, use task_wait (run=<run>). Use seat only if no run number is available. Do not poll seat_show, seat_list, task_result or other status tools to wait.',
+      ),
       'Whether to dispatch at all. Two hard vetoes come first: never dispatch work that needs several rounds of back-and-forth with you, and never dispatch in parallel two writes that touch the same files. Otherwise dispatch only when R clearly exceeds H — R is the raw material you would have to read into your own context doing it yourself, H is the handoff (writing the brief, checking on it, reading the report, verifying it) — and the likelier a redo, the higher the bar. The result has to be checkable in one sentence; if you cannot say how you will check it, split the task further or do it yourself.',
-      'Whom: substantial work inside a role\'s domain goes to that role (code to coder, web research to web_researcher, and so on; role_list lists them). Small one-shot jobs of any kind (read a batch of material and return the conclusion, run a string of commands, make one small change) go to handyman, whose point is to save your tokens. Every role except handyman and leader turns the difficulties it meets into its own skill, so dispatching to the right role both saves you tokens and feeds that loop; handyman\'s chores are one-off, so its difficulties are recorded but never distilled into a skill (roles.json skill_loop: false).',
-      'With cwd the task goes to that role\'s expert for that directory (seat_list with cwd says who that is): the seat that last worked there comes back with its session and is told what changed in the directory since (a large change starts it over). A role that roles.json marks expert_by "domain" (web_researcher) is recognised by its field of knowledge instead: pass domain (a short label, e.g. "ai", "biology") and the same domain returns to the same expert with its session; such a role refuses cwd, the seat\'s directory is the service\'s own (chosen per domain), and the directory-change notices do not apply to it. Refused when the concurrency limit is reached.',
+      message(
+        '专业任务交给对应岗位，如写代码找 coder，网络调研找 web_researcher。用 role_list 查看岗位。读一批材料给结论、跑一串命令、做一处小改动等一次性杂活交给 handyman。岗位是否参与 skill 循环由 roles.json 中该岗位的 skill_loop 设置决定。',
+        'Send substantial work to the relevant role (code to coder, web research to web_researcher, and so on). See role_list for available roles. Send small one-shot jobs to handyman, such as reading a batch of material and returning a conclusion, running a string of commands or making one small change. Each role\'s skill_loop setting in roles.json determines whether it participates in the skill loop.',
+      ),
+      message(
+        '传 cwd 会派给该岗位在这个目录的专家，可用 seat_list 按 cwd 查询。无论目录改动多大，专家都续接原会话，并收到上次以来的变化说明。roles.json 中 expert_by 为 "domain" 的岗位（如 web_researcher）按领域认专家。传 domain 短标签（如 "ai"、"biology"），同一领域由同一专家续接会话。这类岗位拒绝 cwd，使用服务按领域分配的目录，不接收目录变化说明。达到并发上限时拒绝派单。',
+        'With cwd the task goes to that role\'s expert for that directory (seat_list with cwd says who that is). The expert resumes the same session and receives a summary of directory changes since the last visit, regardless of their size. A role that roles.json marks expert_by "domain" (web_researcher) is recognised by its field of knowledge. Pass domain (a short label, e.g. "ai", "biology") and the same domain returns to the same expert with its session. Such a role refuses cwd, uses a service directory chosen per domain and receives no directory-change notices. Refused when the concurrency limit is reached.',
+      ),
       'To continue with one specific expert, pass its seat id as seat (point dispatch): an idle expert continues with its session and record, and a busy expert gets a parallel fork with its records, whatever cwd or domain you would otherwise have to give. Refused, with the reason and what to do instead, when the seat does not exist, belongs to another role, is archived (the reply says why, and where its record went when it was merged), or is a one-shot seat with nothing to continue. A cwd or domain passed along with seat must be the expert\'s own. The reply\'s note says who took the task, how many times it has been there, and why it was chosen (named, same directory, same field, newly opened).',
     ].join('\n\n'),
     inputSchema: {
@@ -848,8 +857,8 @@ function dispatchGuide(args) {
 }
 
 function afterDispatch({ seat, run }) {
+  const target = run == null ? `seat=${seat}` : `run=${run}`;
   if (isCodex()) {
-    const target = run == null ? `seat=${seat}` : `run=${run}`;
     // The bridge replaces this fallback on success and appends its reason on failure.
     const status = codexCompletionBridge.enabled ? '' : message('本连接未登记完成通知。', 'No completion notification registered on this connection. ');
     return status + message(
@@ -860,8 +869,8 @@ function afterDispatch({ seat, run }) {
   if (isAntigravity()) return hostWaitHint(run ?? seat);
   const cliPath = CLI_FILE.replaceAll('\\', '/');
   return message(
-    `派完就去做别的，不要守着等。宿主已有完成通知集成时，继续其他工作或结束本轮，完成时由宿主通知或唤醒，再用 task_result（seat=${seat}）取结果；无需另开 wait 或调用阻塞的 task_wait。没有完成通知集成时才用后台 CLI wait 或 task_wait：Claude Code 可用 Bash 的后台运行（run_in_background）跑 node "${cliPath}" wait ${seat}，命令结束时宿主会叫醒你，报告就在它的输出里；不能后台运行命令时用 task_wait（seat=${seat}）。不要轮询 seat_show、seat_list、task_result 等状态来等待。`,
-    `Move on immediately after dispatching—do not wait synchronously. If your host integrates completion notifications, continue other work or end this turn and call task_result (seat=${seat}) once woken/notified, without running wait or blocking on task_wait. Only when completion notifications are unavailable, use a background CLI wait or task_wait: in Claude Code run node "${cliPath}" wait ${seat} with run_in_background so the host wakes you with its report on completion; otherwise use task_wait (seat=${seat}). Never poll seat_show, seat_list, or task_result while waiting.`,
+    `派完就去做别的，不要守着等。宿主已有完成通知集成时，继续其他工作或结束本轮，完成时由宿主通知或唤醒，再用 task_result（${target}）取结果。无需另开 wait 或调用阻塞的 task_wait。没有完成通知集成时才用后台 CLI wait 或 task_wait。Claude Code 可用 Bash 的后台运行（run_in_background）跑 node "${cliPath}" wait ${run ?? seat}，命令结束时宿主会叫醒你，报告就在它的输出里。不能后台运行命令时用 task_wait（${target}）。不要轮询 seat_show、seat_list、task_result 等状态来等待。`,
+    `Move on immediately after dispatching—do not wait synchronously. If your host integrates completion notifications, continue other work or end this turn and call task_result (${target}) once woken/notified, without running wait or blocking on task_wait. Only when completion notifications are unavailable, use a background CLI wait or task_wait. In Claude Code run node "${cliPath}" wait ${run ?? seat} with run_in_background so the host wakes you with its report on completion. If background commands are unavailable, use task_wait (${target}). Never poll seat_show, seat_list, or task_result while waiting.`,
   );
 }
 

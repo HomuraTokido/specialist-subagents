@@ -6,7 +6,7 @@ import { it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { archivePlan } from '../src/seat-retention.mjs';
 import { readPreferences } from '../src/options.mjs';
-import { REPO, tempDir } from './lib/sandbox.mjs';
+import { copyService, REPO, tempDir } from './lib/sandbox.mjs';
 
 function directory(t) {
   const root = tempDir('ssa-preferences-');
@@ -52,10 +52,10 @@ it('[R-1] only supported checkout preferences are accepted', (t) => {
   const file = path.join(root, 'preferences.json');
   const set = (obj) => fs.writeFileSync(file, JSON.stringify(obj));
   assert.deepEqual(readPreferences(root), {});
-  const valid = { compactContext: true, refineByAge: false };
+  const valid = { language: 'zh', compactContext: true, refineByAge: false };
   set(valid);
   assert.deepEqual(readPreferences(root), valid);
-  for (const value of [null, [], { compactContext: 'false' }, { unknown: true }]) {
+  for (const value of [null, [], { language: true }, { language: 'unknown' }, { compactContext: 'false' }, { unknown: true }]) {
     set(value);
     assert.throws(() => readPreferences(root), /preferences\.json/);
   }
@@ -84,4 +84,16 @@ it('[L-2] legacy directory seats require an explicit archive preview and pending
   assert.deepEqual(archivePlan(db, { includeLegacy: true }), []);
   db.exec("UPDATE seats SET backlog=NULL, domain='current'");
   assert.deepEqual(archivePlan(db, { includeLegacy: true }), []);
+});
+
+it('[R-1] each checkout can keep its own language and clients can override it', async (t) => {
+  for (const pref of [undefined, 'en', 'zh']) {
+    const root = directory(t);
+    copyService(root);
+    if (pref) fs.writeFileSync(path.join(root, 'preferences.json'), JSON.stringify({ language: pref }));
+    const { resolveLang } = await import(pathToFileURL(path.join(root, 'src', 'mcp-stdio.mjs')).href);
+    assert.equal(resolveLang({}), pref ?? 'en');
+    assert.equal(resolveLang({ SPECIALIST_SUBAGENTS_LANG: 'zh-CN' }), 'zh');
+    assert.equal(resolveLang({ SPECIALIST_SUBAGENTS_LANG: 'en' }), 'en');
+  }
 });

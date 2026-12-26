@@ -147,7 +147,7 @@ Logs: `.data/daemon.log` records startup (including parent PID), shutdown, and e
 
 - Windows: `pwsh -File tools/install-watchdog.ps1 -Install` (`-Remove` to uninstall).
 - macOS: `sh tools/install-watchdog.sh`; the LaunchAgent template is `tools/watchdog.plist`.
-- Linux: `sh tools/install-watchdog-linux.sh` installs the user-level watchdog.
+- Linux: `bash tools/install-watchdog-linux.sh --install` installs the user-level watchdog.
 
 Do not start competing daemons on the same port. Reboot ends the daemon; login/watchdog startup restores it.
 

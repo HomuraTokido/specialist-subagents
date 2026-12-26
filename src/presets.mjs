@@ -16,13 +16,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { geminiKeyAvailable } from './agy-env.mjs';
-import { KINDS, LEVELS, rolePreferences } from './options.mjs';
+import { defaultLanguage, KINDS, LEVELS, rolePreferences } from './options.mjs';
 import { loadRoles } from './role-config.mjs';
 
 export { KINDS, LEVELS };
 
 export function language(env = process.env) {
-  return /^zh/i.test(env.SPECIALIST_SUBAGENTS_LANG ?? '') ? 'zh' : 'en';
+  return /^zh/i.test(env.SPECIALIST_SUBAGENTS_LANG?.trim() || defaultLanguage) ? 'zh' : 'en';
 }
 
 export function message(zh, en, lang = language()) {
@@ -33,6 +33,7 @@ export function message(zh, en, lang = language()) {
 // only through it. It sits before deepseek, which ends every chain.
 export const KIND_NAMES = { codex: 'Codex', grok: 'Grok', claude: 'Claude', antigravity: 'Antigravity', deepseek: 'DeepSeek' };
 export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const CODEX_EFFORTS = EFFORTS.filter((effort) => effort !== 'ultra');
 // C-4 (2026-10-11): each model's context window, and when each backend compacts the session by default.
 // The default is the latest the backend allows (doc/impl/compaction.md), because a compaction throws the
 // session's detail away and the service would rather keep the whole of it for as long as it can:
@@ -107,12 +108,17 @@ export function writeChoice(root, choice) {
 
 // ---- the settings --------------------------------------------------------------------------------
 
-function checkLevel(value, where, lang = language()) {
+function checkLevel(value, kind, level, lang = language()) {
+  const where = `levels.${kind}.${level}`;
   const copy = (zh, en) => message(zh, en, lang);
   if (!value || typeof value !== 'object') return copy(`${where} 缺了，要写成 { model, effort }`, `${where} is required and must be { model, effort }`);
   if (typeof value.model !== 'string' || !value.model.trim()) return copy(`${where}.model 要是非空的模型名`, `${where}.model must be a nonempty model name`);
-  if (value.effort !== null && value.effort !== undefined && !EFFORTS.includes(value.effort)) {
-    return copy(`${where}.effort 只能是 null 或 ${EFFORTS.join('、')} 之一，收到的是 ${JSON.stringify(value.effort)}`, `${where}.effort must be null or one of ${EFFORTS.join(', ')}; got ${JSON.stringify(value.effort)}`);
+  if (kind === 'codex' && value.effort === 'ultra') {
+    return copy(`${where}.effort 不能使用 ultra，Codex 已禁用该推理档。`, `${where}.effort cannot be ultra. This reasoning effort is disabled for Codex.`);
+  }
+  const efforts = kind === 'codex' ? CODEX_EFFORTS : EFFORTS;
+  if (value.effort !== null && value.effort !== undefined && !efforts.includes(value.effort)) {
+    return copy(`${where}.effort 只能是 null 或 ${efforts.join('、')} 之一，收到的是 ${JSON.stringify(value.effort)}`, `${where}.effort must be null or one of ${efforts.join(', ')}; got ${JSON.stringify(value.effort)}`);
   }
   // context_tokens (C-4, L-4) is optional so a settings file from before it still checks: the model's
   // window is then the default above.
@@ -154,7 +160,7 @@ export function checkSettings(input, roles, lang = language()) {
   for (const kind of KINDS) {
     levels[kind] = {};
     for (const level of LEVELS) {
-      const problem = checkLevel(input.levels?.[kind]?.[level], `levels.${kind}.${level}`, lang);
+      const problem = checkLevel(input.levels?.[kind]?.[level], kind, level, lang);
       if (problem) return { error: problem };
       const { model, effort } = input.levels[kind][level];
       levels[kind][level] = { model: model.trim(), effort: effort ?? null, context_tokens: input.levels[kind][level].context_tokens ?? DEFAULT_CONTEXT_TOKENS[kind] };
@@ -211,6 +217,11 @@ export function loadSettings(root, roles) {
   const saved = readJson(settingsFile(root));
   if (!saved) return base.value;
   if (saved.order) saved.order = withAllKinds(saved.order);
+  // Repair only the obsolete effort in memory before validating the saved settings.
+  for (const level of LEVELS) {
+    const slot = saved.levels?.codex?.[level];
+    if (slot?.effort === 'ultra') slot.effort = base.value.levels.codex[level].effort;
+  }
   const merged = checkSettings({ ...base.value, ...saved, levels: { ...base.value.levels, ...(saved.levels ?? {}) } }, names);
   if (merged.error) return base.value;
   // A valid saved backend can become unavailable to one role after its list narrows.

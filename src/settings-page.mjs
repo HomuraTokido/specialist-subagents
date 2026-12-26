@@ -191,6 +191,7 @@ export function renderSettingsHtml(lang = 'en') {
         var all = efforts.slice();
         if (cur.effort && all.indexOf(cur.effort) < 0) all.push(cur.effort);
         if (effort && all.indexOf(effort) < 0) all.push(effort);
+        if (kind === 'codex') all = all.filter(function (value) { return value !== 'ultra'; });
         for (var e = 0; e < all.length; e++) {
           effortOptions += '<option value="' + esc(all[e]) + '"' + (all[e] === effort ? ' selected' : '') + '>' + esc(all[e]) + '</option>';
         }

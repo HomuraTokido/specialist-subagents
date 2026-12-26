@@ -96,6 +96,28 @@ describe('daemon + MCP shell + one dispatch', () => {
     for (const tool of list.result.tools) assert.equal(tool.inputSchema?.type, 'object', tool.name);
   });
 
+  it('[C-2][S-2][O-5] seat_start describes session continuity, per-role skill settings and run targets in both languages', async () => {
+    const chinese = startMcp(service, { SPECIALIST_SUBAGENTS_LANG: 'zh' });
+    try {
+      for (const client of [mcp, chinese]) {
+        await client.init(TEST_HOST);
+        const { tools } = (await client.request('tools/list')).result;
+        const { description } = tools.find(tool => tool.name === 'seat_start');
+        assert.match(description, /wait <run>/);
+        assert.doesNotMatch(description, /wait <seat>|a large change starts it over|Every role except|改动.*重开|除了? handyman/i);
+        if (client === chinese) {
+          assert.match(description, /无论目录改动多大.*续接原会话.*变化说明/);
+          assert.match(description, /岗位的 skill_loop 设置/);
+        } else {
+          assert.match(description, /resumes the same session.*summary of directory changes.*regardless of their size/);
+          assert.match(description, /Each role's skill_loop setting/);
+        }
+      }
+    } finally {
+      await chinese.close();
+    }
+  });
+
   it('[S-7] --profile core hides the 5 refinement and rollback tools and refuses calling them', async () => {
     const coreMcp = startMcp(service, {}, ['--profile', 'core']);
     try {
@@ -657,16 +679,19 @@ describe('task_wait / task_result', () => {
     for (const dir of [workdir, scratch]) if (dir) fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  function installWaitCli() {
+    const cli = path.join(service.root, 'bin', 'specialist-subagents.mjs');
+    fs.mkdirSync(path.dirname(cli), { recursive: true });
+    fs.copyFileSync(path.join(REPO, 'bin', 'specialist-subagents.mjs'), cli);
+    return cli;
+  }
+
   for (const [host, owner, antigravity] of [
     ['antigravity-client', 'codex', true],
     ['codex-mcp-client', 'claude-code', false],
   ]) {
     it(`[O-2] ${host} uses the handshake even when owner names another host`, async () => {
-      const cli = path.join(service.root, 'bin', 'specialist-subagents.mjs');
-      if (antigravity) {
-        fs.mkdirSync(path.dirname(cli), { recursive: true });
-        fs.copyFileSync(path.join(REPO, 'bin', 'specialist-subagents.mjs'), cli);
-      }
+      const cli = antigravity ? installWaitCli() : null;
       const client = startMcp(service, { SPECIALIST_SUBAGENTS_CODEX_NOTIFY: antigravity ? '1' : '0' });
       const checkHint = (text, run = '<run>') => {
         assert.doesNotMatch(text, /task_wait/);
@@ -775,10 +800,19 @@ describe('task_wait / task_result', () => {
     }
   });
 
-  it('[O-5] waits for a run to end and hands back its result, the report taken from the output when the runner left none', async () => {
+  it('[O-2][O-5] ordinary hosts pin all three wait and result hints to the original run across seat reuse', async () => {
+    const cli = installWaitCli();
+    function checkTargets({ run, next }, zh) {
+      assert.ok(next.includes(`node "${cli.replaceAll('\\', '/')}" wait ${run}${zh ? '，' : ' '}`), next);
+      for (const tool of ['task_wait', 'task_result']) {
+        assert.ok(next.includes(zh ? `${tool}（run=${run}）` : `${tool} (run=${run})`), next);
+      }
+      assert.doesNotMatch(next, /seat=|wait seat-/);
+    }
     const started = JSON.parse((await mcp.tool('seat_start', { role: 'explorer', task: 'finish-after:1500', cwd: workdir })).text);
     assert.equal(started.initial_route, null, 'a custom runner chooses its own backend');
     assert.ok(Number.isSafeInteger(started.run) && started.run > 0, 'dispatch returns the admitted task event id');
+    checkTargets(started, false);
     const t0 = Date.now();
     const waited = await mcp.tool('task_wait', { seat: started.seat, run: started.run, timeout_seconds: 20 });
     assert.equal(waited.isError, false, waited.text);
@@ -796,14 +830,32 @@ describe('task_wait / task_result', () => {
     const result = await mcp.tool('task_result', { seat: `${started.seat}#${/run #(\d+)/i.exec(waited.text)[1]}` });
     assert.match(result.text, /before\nafter/);
 
-    const reused = JSON.parse((await mcp.tool('seat_start', { role: 'explorer', task: 'finish-after:100', cwd: workdir })).text);
+    const chinese = startMcp(service, { SPECIALIST_SUBAGENTS_LANG: 'zh' });
+    let reused;
+    try {
+      await chinese.init(TEST_HOST);
+      reused = JSON.parse((await chinese.tool('seat_start', { role: 'explorer', task: 'finish-after:100', cwd: workdir })).text);
+    } finally {
+      await chinese.close();
+    }
     assert.equal(reused.seat, started.seat);
     assert.ok(Number.isSafeInteger(reused.run) && reused.run > started.run, 'a reused seat has a distinct run id');
+    checkTargets(reused, true);
     const second = await mcp.tool('task_wait', { run: reused.run, timeout_seconds: 20 });
     assert.equal(second.isError, false, second.text);
     assert.ok(second.text.includes(`run #${reused.run}`));
+    // Follow the first reply only after the second run has finished.
+    const [, cliRun] = /" wait (\d+)/.exec(started.next);
+    const { stdout } = await runCli(process.execPath, [cli, 'wait', cliRun], {
+      env: service.env, cwd: service.root, windowsHide: true, timeout: 20000,
+    });
+    const firstWait = await mcp.tool('task_wait', { run: started.run, timeout_seconds: 1 });
     const first = await mcp.tool('task_result', { run: started.run });
-    assert.ok(first.text.includes(`run #${started.run}`), 'the previous run remains addressable after reuse');
+    for (const text of [stdout, firstWait.text, first.text]) {
+      assert.ok(text.includes(`run #${started.run} `), text);
+      assert.match(text, /Task:.*finish-after:1500/);
+      assert.match(text, /before\nafter/);
+    }
   });
 
   it('says a run outlasting the wait is still going, and the bridge keeps answering other calls meanwhile', async () => {

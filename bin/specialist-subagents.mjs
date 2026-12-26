@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { startDaemon } from '../src/daemon.mjs';
 import { startMcpStdio, waitForRun } from '../src/mcp-stdio.mjs';
 import { ensureOnboarding } from '../src/onboarding.mjs';
+import { language } from '../src/presets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STATE_FILE = path.join(ROOT, '.data', 'daemon.json');
@@ -20,7 +21,7 @@ if (portIndex >= 0) {
   } else process.env.SPECIALIST_SUBAGENTS_PORT = value;
   args.splice(portIndex, 2);
 }
-const zh = /^zh/i.test(process.env.SPECIALIST_SUBAGENTS_LANG ?? '');
+const zh = language() === 'zh';
 const copy = (en, cn) => zh ? cn : en;
 const PORT = Number(process.env.SPECIALIST_SUBAGENTS_PORT) || 43130;
 const BASE = `http://127.0.0.1:${PORT}`;
