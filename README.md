@@ -173,6 +173,19 @@ Failure **before work** can fall through to the next backend. Failure **after wo
 
 For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`. The leader sees dispatch/result/verdict tools; ordinary roles cannot delegate further.
 
+## Checkout preferences
+
+An optional `preferences.json` at the repository root supplies process defaults. The three switches default to off when absent. A matching environment variable set to `1` or `0` overrides the file. Restart the affected processes after editing it.
+
+| Field | Behavior |
+|---|---|
+| `refineByAge` | Enables time-based refinement. Override with `SPECIALIST_SUBAGENTS_REFINE_BY_AGE`. |
+| `compactContext` | Reduces the ordinary worker context. Override with `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`. |
+| `windowsUserEnvironmentFallback` | If the default Windows Antigravity CLI uses Gemini and lacks the inherited key, allow it to resolve the key from the current Windows user's environment. Explicit CLI paths and custom endpoints disable this lookup. Override with `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`. Never put a key in this file. |
+| `codexSeatPrompt` | Optional relative path such as `prompts/codex-seat.md`. The file replaces the built-in worker note. Use a nonempty UTF-8 text file inside `prompts/` without symlinks. Omit the field to keep the built-in note. |
+
+For example, `{"compactContext": true}` enables only compact context. A malformed file, an unknown key or a non-boolean switch stops loading with an error. The maintenance API `archivePlan(db, { includeLegacy: true })` can additionally identify historical directory seats for roles now addressed by domain. Ordinary archival does not opt in.
+
 ## MCP tools by host and profile
 
 `seat_start` accepts `level: "standard"` or `"max"` for one run. A subsequent dispatch keeps the wall’s global settings. In Settings each model menu always shows the complete catalog, including any saved value currently absent from it. Choose **Custom model…** at the bottom to enter an unlisted model.

@@ -34,10 +34,10 @@ export function activeExperts(db, nowMs = Date.now()) {
 
 // Never cancel a live process. A finalized run can still need a verdict: task_result
 // and seat_verdict use the immutable task sequence even after the seat is closed.
-export function archivePlan(db, { seat = null, nowMs = Date.now() } = {}) {
+export function archivePlan(db, { seat = null, nowMs = Date.now(), includeLegacy = false } = {}) {
   const rows = db.prepare(`
     SELECT s.id, s.role, s.state, s.cwd, s.domain, s.updated_at, s.pid, s.handle, s.expertise, s.session_file,
-      r.id AS registered,
+      r.id AS registered, json_extract(r.spec, '$.expert_by') AS by_domain,
       EXISTS (SELECT 1 FROM events e WHERE e.seat = s.id AND e.kind = 'task') AS tasked,
       EXISTS (SELECT 1 FROM candidate_runs cr WHERE cr.seat = s.id) AS refiner_job
     FROM seats s LEFT JOIN roles r ON r.id = s.role
@@ -60,6 +60,9 @@ export function archivePlan(db, { seat = null, nowMs = Date.now() } = {}) {
       if (row.refiner_job) reason = message('Refiner 工作与候选审核已结束', 'Refiner run and candidate review finished');
       else if (temporary(row)) reason = message('一次性任务已结束', 'One-shot task finished');
       else if (!row.registered) reason = message('岗位已退役', 'Role retired');
+      else if (includeLegacy && row.by_domain === 'domain' && !row.domain) {
+        reason = message('历史目录座位已改由领域寻址', 'Legacy directory seat now addressed by domain');
+      }
     }
     if (reason) result.push({ seat: row.id, reason });
   }

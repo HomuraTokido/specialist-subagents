@@ -6,6 +6,7 @@
 
 ### Added
 
+- Optional `preferences.json` controls worker context, refinement, Windows user environment recovery and the Codex worker note.
 - Choose the tier for a single run or select a model from the full catalog, with a separate custom entry.
 - Use native Codex search for web roles, optional time-based refinement, compact context and manual rollback.
 - Use host-specific completion notifications or background waits on Codex and Antigravity. On Windows use `-Install` to create a headless login shortcut or `-Remove` to disable it.

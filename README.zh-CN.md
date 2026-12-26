@@ -173,6 +173,19 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 带 `dispatch` 的岗位由 `cli-runner` 挂载本服务 MCP，并注入 `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`。`leader` 只见派单、结果、验收工具，普通岗位不能继续派人。
 
+## 仓库偏好设置
+
+仓库根目录可选用 `preferences.json`。文件缺省时下列三个开关均关闭，显式设置的环境变量 `1` 或 `0` 优先。修改文件后重启相应进程。
+
+| 字段 | 用途 |
+|---|---|
+| `refineByAge` | 启用按时间触发的改进。对应 `SPECIALIST_SUBAGENTS_REFINE_BY_AGE`。 |
+| `compactContext` | 精简普通成员上下文。对应 `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`。 |
+| `windowsUserEnvironmentFallback` | 只在 Windows 默认安装的 Antigravity 使用 Gemini 且未继承密钥时，允许从当前 Windows 用户环境恢复。显式指定 CLI 路径或自定义服务地址时不读取。对应 `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`。配置里只写开关，不写密钥。 |
+| `codexSeatPrompt` | 可选的仓库相对路径，例如 `prompts/codex-seat.md`。文件取代默认的 Codex 岗位提示。使用 `prompts/` 内非空、无符号链接的 UTF-8 文本。省略时沿用内置提示。 |
+
+例如 `{"compactContext": true}` 仅启用上下文精简。格式错误、未知字段或非布尔开关会明确报错。维护时可调用 `archivePlan(db, { includeLegacy: true })` 识别已改为按领域寻址的历史目录座位。日常归档不会启用这一条件。
+
 ## MCP 工具与宿主差异
 
 `seat_start` 可用 `level: "standard"` 或 `"max"` 指定单次档位，不改变全局设置或下一单。设置页展开时显示完整模型目录，已保存但暂时不在目录里的模型也会保留。需要输入其他名称时，选择列表末尾的“自定义模型…”。

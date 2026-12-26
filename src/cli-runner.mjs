@@ -59,6 +59,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agyReadProfile, codexMemberArgs, grokMemberEnv, piProjectContext } from './member-context.mjs';
 import { agyEnv } from './agy-env.mjs';
+import { codexSeatPrompt } from './options.mjs';
 import { closingPromptFor, handoffTurns, originalTask, splitClosing } from './closing.mjs';
 import { commandMissing, expectedRule, missingMark, soleCommand } from './expected-traces.mjs';
 import { equivalentCost } from './pricing.mjs';
@@ -703,7 +704,7 @@ async function codexExec(command, cwd, resumeId, prompt, echo) {
 // Codex ranks above AGENTS.md (a user message), that those rules are not its own; a probe on
 // 2026-10-01 had the model answer that they do not apply to the seat. The sentence names no action
 // (web_researcher's contract itself asks for a local Hwiki commit): the contract decides.
-const CODEX_SEAT_NOTE =
+const CODEX_SEAT_NOTE = codexSeatPrompt ??
   '这次运行是 specialist-subagents 服务派出的专家座位。上下文里如果有用户全局的 AGENTS.md，' +
   '那是用户自己交互使用 Codex 时的规则，不适用于这里；这里以任务开头给出的岗位合同和岗位 skill 为准，' +
   '两者冲突时以岗位合同为准。';
