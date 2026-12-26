@@ -36,3 +36,23 @@ if (process.platform === 'linux') test('[X-4][G-2] Linux uses the kernel start t
   assert.equal(await runtimeIdentity(process.pid, { ...original, birth: different }), 'gone');
   assert.equal(await runtimeIdentity(process.pid, { ...original, birth: 'invalid' }), 'unknown');
 });
+
+test('[G-2][X-4] a cold probe can recover once without treating a timeout as a match', async () => {
+  const bounds = { earliest: 10000, latest: 11000 };
+  for (const [next, expected] of [[10500, 'same'], [30000, 'gone'], [null, 'unknown']]) {
+    let calls = 0;
+    const probe = async () => {
+      if (++calls === 1) throw Object.assign(new Error('probe expired'), { killed: true });
+      if (next === null) throw Object.assign(new Error('probe expired'), { code: 'ETIMEDOUT' });
+      return next;
+    };
+    assert.equal(await runtimeIdentity(process.pid, bounds, probe), expected);
+    assert.equal(calls, 2);
+  }
+  let denied = 0;
+  assert.equal(await runtimeIdentity(process.pid, bounds, async () => {
+    denied++;
+    throw Object.assign(new Error('permission denied'), { code: 'EPERM' });
+  }), 'unknown');
+  assert.equal(denied, 1);
+});

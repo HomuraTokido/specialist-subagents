@@ -86,7 +86,7 @@ async function processStartTime(pid) {
 
 // A pid may disappear during the query. If it still exists but its start time
 // cannot be established, callers cannot safely attribute it to the old runtime.
-export async function runtimeIdentity(pid, { earliest, latest, birth } = {}) {
+export async function runtimeIdentity(pid, { earliest, latest, birth } = {}, probe = processStartTime) {
   if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return 'unknown';
   if (!pidAlive(pid)) return 'gone';
   if (birth !== undefined) {
@@ -99,7 +99,16 @@ export async function runtimeIdentity(pid, { earliest, latest, birth } = {}) {
   if (!Number.isFinite(latest) || latest <= 0) return 'unknown';
   if (earliest !== undefined && (!Number.isFinite(earliest) || earliest > latest)) return 'unknown';
 
-  const started = await processStartTime(pid).catch(() => null);
+  let started;
+  try {
+    started = await probe(pid);
+  } catch (error) {
+    // A cold PowerShell startup can exhaust the first five-second probe
+    // under load. Retry a timed-out query once, never a permission failure.
+    if (!pidAlive(pid)) return 'gone';
+    if (error?.killed !== true && error?.code !== 'ETIMEDOUT') return 'unknown';
+    try { started = await probe(pid); } catch { started = null; }
+  }
   if (!pidAlive(pid)) return 'gone';
   if (started === null || started <= 0) return 'unknown';
   const outside = Math.max(0, started - latest, (earliest ?? started) - started);
