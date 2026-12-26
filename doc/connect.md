@@ -6,6 +6,8 @@ Replace `<repo>` with the absolute path of your Git clone. Install Git and Node.
 
 The service is a local HTTP daemon backed by SQLite. All MCP clients on a machine share its roles, persistent seats, records, and memory. A seat is a persistent expert slot; protocol names such as `seat_start` and `seat-coder-16` remain stable.
 
+The installation commands below are for a fresh checkout. If you already use a downstream edition, follow its local notes and check its preferences and data directory before switching copies.
+
 ## Start the service
 
 ```sh

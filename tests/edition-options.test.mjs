@@ -37,6 +37,15 @@ it('[R-1] only explicit policy may read the Windows user environment', async (t)
   const env = { SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK: '1' };
   assert.equal(agyEnv(cli, { ...fixture, env, userKey: () => 'fixture' }).GEMINI_API_KEY, 'fixture');
   assert.equal(env.GEMINI_API_KEY, undefined);
+  for (const override of [{ GEMINI_API_KEY: 'provided' }, { SPECIALIST_AGY_BIN: cli },
+    { SPECIALIST_NO_HOST_PATH: '1' }, { GOOGLE_GEMINI_BASE_URL: 'https://example.invalid' }]) {
+    const explicit = { ...env, ...override };
+    assert.equal(agyEnv(cli, { ...fixture, env: explicit }), explicit);
+  }
+  assert.equal(agyEnv('other.exe', { ...fixture, env }), env);
+  assert.equal(agyEnv(cli, { ...fixture, platform: 'linux', env }), env);
+  fs.writeFileSync(path.join(config, 'settings.json'), '{"modelProvider":"other"}');
+  assert.equal(agyEnv(cli, { ...fixture, env }), env);
 });
 
 it('[R-1] the checkout owns the prompt and invalid preferences fail explicitly', (t) => {

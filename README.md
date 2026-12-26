@@ -17,6 +17,8 @@ Switch MCP clients and pick up where the same subagent left off. Each seat keeps
 
 ## Quickstart
 
+The installation commands below are for a fresh checkout. If you already use a downstream edition, follow its local notes and check its preferences and data directory before switching copies.
+
 ### Install with your AI agent
 
 Paste this into a coding agent that can run local commands and configure MCP. You can also [install manually](#manual-installation).
@@ -208,6 +210,14 @@ Use registered role IDs under `roles` in `preferences.json`. For example, Explor
 - `backends` is an ordered, nonempty list of unique providers. It cannot expand the registered role's allowed set. Put `deepseek` last if included because it ends fallback. Settings only offers allowed providers. A previously saved provider that is no longer allowed falls back to an allowed default without discarding the saved tier.
 - `skillLoop` controls automatic refinement. Independently, `useSkill` controls whether the standard runner includes the role skill before memory. Omitted fields inherit repository defaults.
 - Only these five fields are supported. Preferences cannot replace grants, contracts, commands or arbitrary launch arguments. Restart affected processes after editing preferences. Validate with `node src/role-contract.mjs` before startup.
+
+## Additions-only downstream editions
+
+To inherit every upstream file unchanged, add `PUBLIC_BASE` to the downstream repository. Put the full ID of the imported upstream commit on one line. Standalone projects can omit the file.
+
+- Run `npm run check:shared` to check all paths tracked by the baseline. The same check runs with `npm test` and in CI. Standalone checkouts without a baseline report a skip.
+- New files are welcome in any directory. Existing files must keep their paths, contents, types and executable bits. The check examines both the index and the worktree. A local `upstream` checkout also enables a live comparison of upstream state and file bytes.
+- The check runs offline. Keep the baseline commit available locally. To update, merge the new upstream revision, resolve any collisions with local additions, point `PUBLIC_BASE` at that upstream revision, then check and commit them together. Never substitute a downstream commit for the upstream baseline.
 
 ## MCP tools by host and profile
 

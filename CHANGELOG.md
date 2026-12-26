@@ -6,6 +6,7 @@
 
 ### Added
 
+- Downstream editions can pin `PUBLIC_BASE` and run `npm run check:shared` to verify that every upstream path is preserved.
 - Configure preferred providers and tiers, provider limits, automatic refinement and skill inclusion per role in `preferences.json`. Settings and dispatch honor the same provider limits.
 - Product 1.1.0 uses observable user steps and verifiable outcomes. Web Researcher 1.4.3 checks original footage, offer terms and measurement conditions.
 - Optional `preferences.json` controls worker context, refinement, Windows user environment recovery and the Codex worker note.

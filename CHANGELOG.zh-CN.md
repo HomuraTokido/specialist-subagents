@@ -6,6 +6,7 @@
 
 ### 新增
 
+- 派生仓库可通过 `PUBLIC_BASE` 和 `npm run check:shared` 检查所有上游文件是否原样保留。
 - 岗位的首选后端、档位、后端名单、自动改进和 skill 注入可在 `preferences.json` 分别设置。设置页与派工遵守相同的后端范围。
 - Product 1.1.0 按真实使用路径写可判定的验收用例。Web Researcher 1.4.3 增加视频原件、活动条件与实测数据的核对要求。
 - 支持用 `preferences.json` 配置成员上下文、低频改进、Windows 用户环境恢复和 Codex 岗位提示。
