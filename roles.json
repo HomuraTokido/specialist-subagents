@@ -2,7 +2,7 @@
   "product": {
     "title": "Product",
     "contract": "roles/product.md",
-    "contract_version": "1.0.0",
+    "contract_version": "1.1.0",
     "tier": "presets",
     "grant": [
       "read"
@@ -81,7 +81,7 @@
   "web_researcher": {
     "title": "Web Researcher",
     "contract": "roles/web_researcher.md",
-    "contract_version": "1.4.2",
+    "contract_version": "1.4.3",
     "tier": "presets",
     "expert_by": "domain",
     "grant": [

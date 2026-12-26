@@ -43,7 +43,7 @@ describe('[B-1] the contract asks the expert what it knows before it sends it an
   it('[B-1] web_researcher judges first, and no role contract prescribes the same steps every run', () => {
     const text = fs.readFileSync(path.join(ROLES, 'web_researcher.md'), 'utf8');
     const version = fs.readFileSync(path.join(ROLES, 'web_researcher.VERSION'), 'utf8').trim();
-    assert.equal(version, '1.4.2', 'the contract that changed carries its new version');
+    assert.equal(version, '1.4.3', 'the contract that changed carries its new version');
 
     // The temporary worker's pipeline is gone: no contract orders the same steps every run.
     assert.doesNotMatch(text, /每次都按这个顺序/, 'the fixed order is what B-1 removes');

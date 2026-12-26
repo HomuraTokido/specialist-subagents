@@ -6,6 +6,7 @@
 
 ### Added
 
+- Product 1.1.0 uses observable user steps and verifiable outcomes. Web Researcher 1.4.3 checks original footage, offer terms and measurement conditions.
 - Optional `preferences.json` controls worker context, refinement, Windows user environment recovery and the Codex worker note.
 - Choose the tier for a single run or select a model from the full catalog, with a separate custom entry.
 - Use native Codex search for web roles, optional time-based refinement, compact context and manual rollback.
