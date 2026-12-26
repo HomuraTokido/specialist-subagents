@@ -55,6 +55,9 @@ export function renderSettingsHtml(lang = 'en') {
   }
   input { flex: 1 1 auto; width: 100%; }
   select { flex: 0 0 auto; }
+  .model { flex: 1 1 0; min-width: 0; }
+  .model select { width: 100%; }
+  .model input { margin-top: 6px; }
   input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: 0; }
   select:disabled { color: var(--control); }
   label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12px; cursor: pointer; white-space: nowrap; }
@@ -75,6 +78,7 @@ export function renderSettingsHtml(lang = 'en') {
   @media (max-width: 760px) {
     main { padding: 16px; }
     .pair { flex-direction: column; }
+    .model { flex-basis: auto; }
   }
   header nav { white-space: nowrap; font: 12px/1.4 var(--mono); }
   header nav a { color: var(--dim); text-decoration: none; }
@@ -89,7 +93,7 @@ export function renderSettingsHtml(lang = 'en') {
 <main>
   <section>
     <h2>${copy("每家的两档", "Two tiers per provider")}</h2>
-    <p class="hint">${copy("首页点一家的名字用它的标准档，点名字旁边的 <span class=\"bolt\">闪电</span> 用它的大消耗档。推理档位留空就用这家自己的默认。模型名可以从列表里选，也可以直接填。", "Click a provider for its standard tier, or <span class=\"bolt\">lightning</span> for its heavy tier. Leave reasoning blank for the provider default. Select a model or type its name.")}</p>
+    <p class="hint">${copy("首页点一家的名字用它的标准档，点名字旁边的 <span class=\"bolt\">闪电</span> 用它的大消耗档。推理档位留空就用这家自己的默认。列表里没有的模型，选末尾的「自定义模型…」再输入名称。", "Click a provider for its standard tier, or <span class=\"bolt\">lightning</span> for its heavy tier. Leave reasoning blank for the provider default. For an unlisted model, choose “Custom model…” at the end of the list and enter its name.")}</p>
     <table>
       <thead><tr><th></th><th>${copy("标准", "Standard")}</th><th>${copy("大消耗", "Heavy")}</th></tr></thead>
       <tbody id="levels"></tbody>
@@ -105,7 +109,7 @@ export function renderSettingsHtml(lang = 'en') {
   </section>
   <section>
     <h2>${copy("顺延顺序", "Fallback order")}</h2>
-    <p class="hint">${copy("选中的那家跑不起来时，按这个顺序换下一家，档位不变。DeepSeek 走 pi，轮到它就到头了，所以它应该排在最后。要联网的岗位（Web Researcher）会跳过 Codex，因为 Codex 的沙箱里没有网络。", "If a provider cannot run, try the next provider at the same tier. DeepSeek uses pi as the final fallback and should come last. Network roles skip Codex because its sandbox has no network.")}</p>
+    <p class="hint">${copy("选中的那家跑不起来时，按这个顺序换下一家，档位不变。DeepSeek 走 pi，轮到它就到头了，所以它应该排在最后。", "If a provider cannot run, try the next provider at the same tier. DeepSeek uses pi as the final fallback and should come last.")}</p>
     <div class="order" id="order"></div>
   </section>
   <div class="actions">
@@ -122,6 +126,7 @@ export function renderSettingsHtml(lang = 'en') {
   var settings = null;
   var roles = [];
   var titles = {};
+  var roleBackends = {};
   var models = null;
 
   function esc(text) {
@@ -132,9 +137,8 @@ export function renderSettingsHtml(lang = 'en') {
     el.textContent = text;
     el.className = 'status' + (bad ? ' bad' : '');
   }
-  function effortsOf(kind) {
+  function effortsOf(list) {
     var seen = [];
-    var list = models && models[kind] ? models[kind].models : [];
     for (var i = 0; i < list.length; i++) {
       for (var j = 0; j < (list[i].efforts || []).length; j++) {
         if (seen.indexOf(list[i].efforts[j]) < 0) seen.push(list[i].efforts[j]);
@@ -143,12 +147,25 @@ export function renderSettingsHtml(lang = 'en') {
     return seen;
   }
 
-  function paintLevels() {
+  function levelFields() {
+    var slots = {};
+    document.querySelectorAll('#levels [data-field]').forEach(function (field) {
+      var key = field.getAttribute('data-kind') + '-' + field.getAttribute('data-level');
+      if (!slots[key]) slots[key] = {};
+      slots[key][field.getAttribute('data-field')] = field;
+    });
+    return slots;
+  }
+
+  function paintLevels(keepEdits) {
+    var previous = keepEdits ? levelFields() : {};
     var html = '';
     for (var k = 0; k < KINDS.length; k++) {
       var kind = KINDS[k];
       var info = models && models[kind];
-      var efforts = effortsOf(kind);
+      var catalog = (info && info.models) || [];
+      var modelIds = catalog.map(function (model) { return model.id; }).filter(Boolean);
+      var efforts = effortsOf(catalog);
       html += '<tr><td class="name">' + NAMES[kind]
         + (info && info.error ? '<span class="err">${copy("列表读不到：", "Could not list models: ")}' + esc(info.error) + '</span>' : '')
         + (info && info.written ? '<span class="err" style="color: var(--control)">${copy("没有列模型的命令，列的是别名", "No model-list CLI; showing aliases")}</span>' : '')
@@ -156,37 +173,52 @@ export function renderSettingsHtml(lang = 'en') {
       var levels = ['standard', 'max'];
       for (var l = 0; l < levels.length; l++) {
         var cur = settings.levels[kind][levels[l]];
+        var old = previous[kind + '-' + levels[l]];
+        var selected = old ? old.model.value : cur.model;
+        var draft = old ? old.model.nextElementSibling.value : '';
+        var effort = old ? old.effort.value : cur.effort;
+        var ids = modelIds.slice();
+        if (selected && ids.indexOf(selected) < 0) ids.push(selected);
+        if (ids.indexOf(cur.model) < 0) ids.push(cur.model);
+        var modelOptions = '';
+        for (var m = 0; m < ids.length; m++) {
+          modelOptions += '<option value="' + esc(ids[m]) + '"' + (ids[m] === selected ? ' selected' : '') + '>' + esc(ids[m]) + '</option>';
+        }
+        // An empty value cannot be a valid model name, so every nonempty name stays usable.
+        modelOptions += '<option value=""' + (selected ? '' : ' selected') + '>${copy("自定义模型…", "Custom model…")}</option>';
+        var modelLabel = NAMES[kind] + (levels[l] === 'standard' ? '${copy(" 标准档模型", " standard model")}' : '${copy(" 大消耗档模型", " heavy model")}');
         var effortOptions = '<option value="">${copy("默认", "default")}</option>';
         var all = efforts.slice();
         if (cur.effort && all.indexOf(cur.effort) < 0) all.push(cur.effort);
+        if (effort && all.indexOf(effort) < 0) all.push(effort);
+        if (kind === 'codex') all = all.filter(function (value) { return value !== 'ultra'; });
         for (var e = 0; e < all.length; e++) {
-          effortOptions += '<option value="' + esc(all[e]) + '"' + (all[e] === cur.effort ? ' selected' : '') + '>' + esc(all[e]) + '</option>';
+          effortOptions += '<option value="' + esc(all[e]) + '"' + (all[e] === effort ? ' selected' : '') + '>' + esc(all[e]) + '</option>';
         }
-        html += '<td><div class="pair">'
-          + '<input list="dl-' + kind + '" data-kind="' + kind + '" data-level="' + levels[l] + '" data-field="model" value="' + esc(cur.model) + '" spellcheck="false">'
+        html += '<td><div class="pair"><div class="model">'
+          + '<select data-kind="' + kind + '" data-level="' + levels[l] + '" data-field="model" aria-label="' + esc(modelLabel) + '">' + modelOptions + '</select>'
+          + '<input type="text" aria-label="' + esc(modelLabel) + '${copy(" 自定义名称", " custom name")}" spellcheck="false" value="' + esc(draft) + '"' + (selected ? ' hidden' : '') + '></div>'
           + '<select data-kind="' + kind + '" data-level="' + levels[l] + '" data-field="effort"' + (all.length ? '' : ' disabled title="${copy("还没读到这家的推理档位", "Reasoning levels have not been discovered")}"') + '>' + effortOptions + '</select>'
           + '</div></td>';
       }
       html += '</tr>';
     }
-    var lists = '';
-    for (var d = 0; d < KINDS.length; d++) {
-      lists += '<datalist id="dl-' + KINDS[d] + '">';
-      var found = models && models[KINDS[d]] ? models[KINDS[d]].models : [];
-      for (var m = 0; m < found.length; m++) lists += '<option value="' + esc(found[m].id) + '">';
-      lists += '</datalist>';
-    }
-    document.getElementById('levels').innerHTML = html + '<tr hidden><td>' + lists + '</td></tr>';
+    document.getElementById('levels').innerHTML = html;
+    document.querySelectorAll('#levels select[data-field="model"]').forEach(function (select) {
+      select.onchange = function () { select.nextElementSibling.hidden = select.value !== ''; };
+    });
   }
 
   function paintBest() {
     var html = '';
     for (var r = 0; r < roles.length; r++) {
       var role = roles[r];
-      var own = settings.best[role] || { kind: settings.order[0], level: 'standard' };
+      var allowed = roleBackends[role] || [];
+      var kinds = allowed.length ? allowed : KINDS;
+      var own = settings.best[role] || { kind: allowed[0] || settings.order[0], level: 'standard' };
       var kindOptions = '';
-      for (var k = 0; k < KINDS.length; k++) {
-        kindOptions += '<option value="' + KINDS[k] + '"' + (KINDS[k] === own.kind ? ' selected' : '') + '>' + NAMES[KINDS[k]] + '</option>';
+      for (var k = 0; k < kinds.length; k++) {
+        kindOptions += '<option value="' + kinds[k] + '"' + (kinds[k] === own.kind ? ' selected' : '') + '>' + NAMES[kinds[k]] + '</option>';
       }
       var stays = settings.stay_standard.indexOf(role) >= 0;
       html += '<tr><td class="name" title="' + esc(role) + '">' + esc(titles[role] || role) + '</td>'
@@ -225,15 +257,15 @@ export function renderSettingsHtml(lang = 'en') {
 
   // The form is the source while editing: read it back into a settings object to save.
   function readForm() {
-    var next = { order: settings.order.slice(), levels: {}, best: {}, stay_standard: [] };
-    for (var k = 0; k < KINDS.length; k++) next.levels[KINDS[k]] = { standard: {}, max: {} };
-    var fields = document.querySelectorAll('#levels [data-field]');
-    for (var i = 0; i < fields.length; i++) {
-      var f = fields[i];
-      var slot = next.levels[f.getAttribute('data-kind')][f.getAttribute('data-level')];
-      if (f.getAttribute('data-field') === 'model') slot.model = f.value.trim();
-      else slot.effort = f.value || null;
-    }
+    var next = JSON.parse(JSON.stringify(settings));
+    next.stay_standard = [];
+    Object.values(levelFields()).forEach(function (fields) {
+      var select = fields.model;
+      var slot = next.levels[select.getAttribute('data-kind')][select.getAttribute('data-level')];
+      slot.model = select.value || select.nextElementSibling.value.trim();
+      if (!slot.model) throw new Error(select.getAttribute('aria-label') + '${copy("：请输入模型名", " requires a model name")}');
+      slot.effort = fields.effort.value || null;
+    });
     var bestFields = document.querySelectorAll('#best [data-field]');
     for (var j = 0; j < bestFields.length; j++) {
       var g = bestFields[j];
@@ -258,21 +290,21 @@ export function renderSettingsHtml(lang = 'en') {
       models = await getJson('/models' + (fresh ? '?fresh=1' : ''));
       setStatus('saved', '${copy("模型列表读于 ", "Models listed at ")}' + new Date(models.asked_at).toLocaleTimeString());
     } catch (err) {
-      setStatus('saved', '${copy("模型列表读不到：", "Could not list models: ")}' + err.message + '${copy("，模型名只能手填", "; type model names manually")}', true);
+      setStatus('saved', '${copy("模型列表读不到：", "Could not list models: ")}' + err.message + '${copy("，仍可选择「自定义模型…」", ". You can still choose “Custom model…”")}', true);
     }
-    if (settings) {
-      var keep = readForm();
-      settings = keep;
-      paintAll();
-    }
+    if (settings) paintLevels(true);
+  }
+
+  function applyPresets(view) {
+    settings = view.settings;
+    roles = view.roles || roles;
+    titles = view.titles || titles;
+    roleBackends = view.roleBackends || roleBackends;
   }
 
   async function load() {
     try {
-      var got = await getJson('/presets');
-      settings = got.settings;
-      roles = got.roles;
-      titles = got.titles || {};
+      applyPresets(await getJson('/presets'));
       setStatus('status', '${copy("已读取", "Loaded")}');
     } catch (err) {
       setStatus('status', '${copy("读不到设置：", "Could not load settings: ")}' + err.message, true);
@@ -283,12 +315,12 @@ export function renderSettingsHtml(lang = 'en') {
   }
 
   document.getElementById('save').onclick = async function () {
-    var next = readForm();
     try {
+      var next = readForm();
       var res = await fetch('/presets?lang=' + LANG, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(next) });
       var body = await res.json();
       if (!res.ok) { setStatus('saved', '${copy("没保存：", "Could not save: ")}' + (body.error || res.status), true); return; }
-      settings = body.settings;
+      applyPresets(body);
       paintAll();
       setStatus('saved', '${copy("已保存，下一单起生效", "Saved; applies to the next run")}');
     } catch (err) {

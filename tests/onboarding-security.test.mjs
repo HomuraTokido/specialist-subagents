@@ -60,6 +60,22 @@ describe('local HTTP request boundary', () => {
     }
   });
 
+  it('[X-2] serves a bounded JSON error for oversized requests and stays up', async () => {
+    const service = await startService();
+    try {
+      const headers = { 'content-type': 'application/json' };
+      const valid = JSON.stringify({ mode: 'best', max: false });
+      const exact = valid.padEnd(1024 * 1024);
+      assert.equal((await request(service, 'POST', '/backend', headers, exact)).status, 200);
+      for (const route of ['/backend', '/shutdown']) {
+        const result = await request(service, 'POST', route, headers, exact + ' ');
+        assert.equal(result.status, 413);
+        assert.match(result.json.error, /1048576 bytes/);
+      }
+      assert.equal((await request(service, 'GET', '/health')).status, 200);
+    } finally { await service.stop(); }
+  });
+
   it('requires a token except for health, and forwards it from CLI and MCP', async () => {
     const service = await startService({ env: { SPECIALIST_SUBAGENTS_TOKEN: ' local-test-token ' } });
     const authorization = 'Bearer local-test-token';
@@ -106,7 +122,7 @@ describe('optional pi and onboarding', () => {
     const root = tempDir('ssa-onboarding-');
     const logs = [];
     const options = {
-      root, env: {}, runtimePath: path.join(root, 'pi.js'), commandExists: () => false,
+      root, env: { SPECIALIST_SUBAGENTS_LANG: 'en' }, runtimePath: path.join(root, 'pi.js'), commandExists: () => false,
       log: (text) => logs.push(text),
     };
     try { await run(options, logs); } finally { fs.rmSync(root, { recursive: true, force: true }); }
@@ -129,6 +145,24 @@ describe('optional pi and onboarding', () => {
     assert.deepEqual(await ensureOnboarding({ ...opts, mode: 'demo', commandExists: (cmd) => cmd === 'grok' }), { ok: true });
     fs.writeFileSync(options.runtimePath, '');
     assert.deepEqual(await ensureOnboarding({ ...opts, mode: 'demo', env: { DEEPSEEK_API_KEY: 'key' } }), { ok: true });
+  }));
+
+  it('[W-2] advises checking a Grok override without logging its value', async () => inSandbox(async (options, logs) => {
+    const home = path.join(options.root, 'home');
+    const bin = path.join(home, '.grok', 'bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'grok.exe' : 'grok'), '', { mode: 0o755 });
+    const pin = path.join(options.root, 'private-override');
+    for (const lang of ['en', 'zh']) {
+      const env = {
+        HOME: home, USERPROFILE: home, SPECIALIST_NO_HOST_PATH: '1',
+        SPECIALIST_GROK_BIN: pin, SPECIALIST_SUBAGENTS_LANG: lang,
+      };
+      const result = await ensureOnboarding({ ...options, env, commandExists: undefined, mode: 'demo', nonInteractive: true });
+      assert.equal(result.ok, false);
+      assert.match(logs.at(-1), lang === 'zh' ? /检查.*SPECIALIST_GROK_BIN/ : /check.*SPECIALIST_GROK_BIN/);
+    }
+    assert.doesNotMatch(logs.join('\n'), /private-override/);
   }));
 
   it('persists a default skip with a subscription and does not ask again', async () => inSandbox(async (options) => {

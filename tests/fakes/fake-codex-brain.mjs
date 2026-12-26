@@ -69,8 +69,14 @@ args.forEach((arg, i) => {
 const say = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 say({ type: 'thread.started', thread_id: threadId });
 
-const { answer, tools, transcript } = await respond({ backend: 'codex', system, history, prompt, cwd: process.cwd() });
+const { answer, tools, transcript } = await respond({ backend: 'codex', nativeSearch: args[0] === '--search', system, history, prompt, cwd: process.cwd() });
 tools.forEach((t, i) => {
+  if (t.tool === 'web_search') {
+    const item = { id: `search-${i}`, type: 'web_search', query: t.arg };
+    say({ type: 'item.started', item });
+    say({ type: 'item.completed', item });
+    return;
+  }
   const item = { id: `cmd-${crypto.randomUUID()}-${i}`, type: 'command_execution', command: t.tool === 'bash' ? t.arg : `${t.tool} ${t.arg}` };
   say({ type: 'item.started', item });
   say({ type: 'item.completed', item: { ...item, aggregated_output: t.output ?? '', exit_code: t.isError ? 1 : 0, status: t.isError ? 'failed' : 'completed' } });

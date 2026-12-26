@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { startDaemon } from '../src/daemon.mjs';
 import { startMcpStdio, waitForRun } from '../src/mcp-stdio.mjs';
 import { ensureOnboarding } from '../src/onboarding.mjs';
+import { language } from '../src/presets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STATE_FILE = path.join(ROOT, '.data', 'daemon.json');
@@ -20,7 +21,7 @@ if (portIndex >= 0) {
   } else process.env.SPECIALIST_SUBAGENTS_PORT = value;
   args.splice(portIndex, 2);
 }
-const zh = /^zh/i.test(process.env.SPECIALIST_SUBAGENTS_LANG ?? '');
+const zh = language() === 'zh';
 const copy = (en, cn) => zh ? cn : en;
 const PORT = Number(process.env.SPECIALIST_SUBAGENTS_PORT) || 43130;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -33,6 +34,8 @@ Commands:
   pool                  Show the pool snapshot
   wait <seat|run>       Wait for a run (--timeout seconds; default 6 hours)
   refine <role>         Request a skill-refinement check
+  rollback <role> --reason "<reason>" [--force]
+                        Restore the previous skill backup for a role
   mcp                   Run the stdio MCP bridge (--profile full|core)
   demo                  Run an isolated demo with a configured backend
 Options:
@@ -52,6 +55,8 @@ Environment:
   pool                  查看任务池快照
   wait <seat|run>       等待一次运行结束（--timeout 秒，默认 6 小时）
   refine <role>         请求一次 skill 提炼检查
+  rollback <role> --reason "<原因>" [--force]
+                        从上一版备份恢复该岗位的 skill
   mcp                   启动 stdio MCP 桥接（--profile full|core）
   demo                  用已配置的后端跑一次隔离演示
 选项：
@@ -255,6 +260,48 @@ async function main() {
       const body = await res.json().catch(() => null);
       console.log(body?.text ?? body?.error ?? `HTTP ${res.status}`);
       if (!body?.started) process.exitCode = 1;
+      break;
+    }
+    case 'rollback': {
+      const usage = copy(
+        'Usage: node bin/specialist-subagents.mjs rollback <role> --reason "<reason>" [--force]. Use --force only after reviewing manual edits that will be overwritten.',
+        '用法：node bin/specialist-subagents.mjs rollback <role> --reason "<原因>" [--force]。仅在确认可以覆盖手工改动时使用 --force。',
+      );
+      const role = args[1]?.trim();
+      let reason = '';
+      let force = false;
+      let bad = null;
+      for (let i = 2; i < args.length; i += 1) {
+        const arg = args[i];
+        if (arg === '--force') force = true;
+        else if (arg === '--reason' && args[i + 1] && !args[i + 1].startsWith('--')) reason = args[++i].trim();
+        else if (arg.startsWith('--reason=')) reason = arg.slice('--reason='.length).trim();
+        else { bad = arg; break; }
+      }
+      if (bad !== null || !role || role.startsWith('-') || !reason) {
+        if (bad !== null) console.log(copy(`Invalid argument: ${bad}`, `参数有误：${bad}`));
+        console.log(usage);
+        process.exitCode = 2;
+        break;
+      }
+      if (process.env.SPECIALIST_CALLER_SEAT?.trim()) {
+        console.log(copy('Seats cannot roll back role skills.', '座位不能回滚岗位 skill。'));
+        process.exitCode = 1;
+        break;
+      }
+      const res = await localFetch(`${BASE}/skill-loop/rollback?lang=${zh ? 'zh' : 'en'}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ role, reason, force }),
+      }).catch(() => null);
+      if (!res) {
+        console.log(`daemon: not reachable on ${BASE}`);
+        process.exitCode = 1;
+        break;
+      }
+      const body = await res.json().catch(() => null);
+      console.log(body?.text ?? body?.error ?? `HTTP ${res.status}`);
+      if (!res.ok) process.exitCode = 1;
       break;
     }
     case 'mcp': {

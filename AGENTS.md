@@ -24,6 +24,10 @@ node --test --test-concurrency=4 "tests/**/*.test.mjs"
 - `prd-check` 把 H-1、H-2（宿主配置）、H-4、O-2（宿主注入与通知）、C-6（真实台账数字）、B-2、K-1、K-4（真实知识库 `commit` 与同步）标为“需要本机”，不伪造通过。
 - 专题实现边界见 `doc/impl/`；早期演进与阶段快照归档见 `doc/goal.md`、`doc/architecture.md`（历史快照，不作现行施工指令）。
 
+## 使用上游基准的派生仓库
+
+有 `PUBLIC_BASE` 时，先核对基准和本地维护说明。基准里的所有文件由上游维护，派生仓库只能在其余路径新增文件。通用修改应先进入上游，再合入派生仓库。验收用 `npm run check:shared`，并核对相对基准的差异只有新增。不得通过改成本仓 commit 或移除基准来消除不一致。
+
 ## 改代码的规矩
 
 - 改法由组长定死，`coder` 照做；需要调查或判断的部分先派 `explorer` 出图（`dispatch/coder.md`）。

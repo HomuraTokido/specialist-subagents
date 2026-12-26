@@ -8,11 +8,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as store from './store.mjs';
 import { renderMonitorHtml } from './page.mjs';
 import { renderSettingsHtml } from './settings-page.mjs';
-import { checkChoice, checkSettings, language, loadSettings, message, planFor, readBackendHealth, readChoice, saveSettings, summarizeBackendHealth, writeChoice } from './presets.mjs';
+import { checkChoice, checkSettings, language, loadSettings, message, normalizeLevel, planFor, readBackendHealth, readChoice, saveSettings, summarizeBackendHealth, writeChoice } from './presets.mjs';
+import { timeRefineEnabled } from './options.mjs';
 import { listModels } from './models.mjs';
 import { runPost, closeSeatNow, cancelRunNow, resolveSeatCwd } from './exec.mjs';
-import { pidAlive } from './proc.mjs';
+import { pidAlive, runtimeIdentity } from './proc.mjs';
 import { assertRoleSpecs } from './role-contract.mjs';
+import { loadRoles } from './role-config.mjs';
 import * as skillLoop from './skill-loop.mjs';
 import { sessionPressure } from './session-pressure.mjs';
 import { handoffTitles, missingHandoffNote, missingHandoffSections } from './handoff-doc.mjs';
@@ -21,15 +23,17 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = path.join(ROOT, '.data');
 const STATE_FILE = path.join(DATA_DIR, 'daemon.json');
 function roleSpecs() {
-  return JSON.parse(fs.readFileSync(path.join(ROOT, 'roles.json'), 'utf8'));
+  return loadRoles(ROOT);
 }
-function roleNames() {
-  return Object.keys(roleSpecs());
+function restrictedBackends(specs) {
+  return Object.fromEntries(Object.entries(specs)
+    .filter(([, spec]) => spec.backends?.length)
+    .map(([id, spec]) => [id, spec.backends]));
 }
-function presetsView(settings, lang = 'en') {
-  const specs = roleSpecs();
+function presetsView(specs, lang = 'en') {
+  const settings = loadSettings(ROOT, specs);
   const titles = Object.fromEntries(Object.entries(specs).map(([id, spec]) => [id, lang === 'zh' ? spec.title ?? id : id]));
-  return { settings, roles: Object.keys(specs), titles };
+  return { settings, roles: Object.keys(specs), titles, roleBackends: restrictedBackends(specs) };
 }
 const DEFAULT_PORT = 43130;
 // How many runtimes may be alive at once. Over the limit a submission is refused outright; the
@@ -154,20 +158,22 @@ function dispatchCaller(callerSeat, input) {
 }
 
 // Freeze one routing decision per run. Other executables select their own backends.
-function dispatchPlan(role) {
+function dispatchPlan(role, level) {
   const spec = store.roleSpec(role);
   const args = spec?.spawn?.args;
   if (args?.[0] !== 'src/cli-runner.mjs') return null;
-  return planFor(role, loadSettings(ROOT, roleNames()), readChoice(ROOT), {
+  const specs = roleSpecs();
+  return planFor(role, loadSettings(ROOT, specs), readChoice(ROOT), {
     network: args.includes('--network'),
-    backends: spec.backends ?? null,
+    backends: specs[role]?.backends ?? spec.backends ?? null,
     health: readBackendHealth(ROOT),
+    level,
   });
 }
 
 // Admission control for both spawn routes: refuse over the limit, otherwise hand back the seat id
 // (available synchronously) and the run's promise.
-function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null }, { writingHandoff = false, continuation = null } = {}) {
+function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null, level = null }, { writingHandoff = false, continuation = null } = {}) {
   const limit = concurrencyLimit();
   const running = runningNow();
   if (running >= limit) {
@@ -185,7 +191,8 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     chain: [continuation.backend],
     notes: [message('自动交接沿用原任务', 'Automatic hand-off on the original backend')],
     resumeFile: continuation.sessionFile,
-  } : dispatchPlan(role);
+  } : dispatchPlan(role, level);
+  if (plan?.chain.length === 0) throw new Error(plan.notes.join(' '));
   let seat = null;
   let opened = null;
   inFlight += 1;
@@ -201,6 +208,7 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     topic,
     seat: named,
     fork,
+    level,
     runner: `daemon:${process.pid}`,
     onOpen: (info) => {
       seat = info.seat;
@@ -254,6 +262,24 @@ function skillLoopTick(role) {
   skillLoop
     .maybeRefine({ role, dispatch: refineDispatch, hasRoom: () => runningNow() < concurrencyLimit() })
     .catch((err) => lifeLog(`skill loop (${role}): ${err.message}`));
+}
+
+// S-6: check infrequently used roles independently of the minute-based archive sweep.
+const DEFAULT_SKILL_SWEEP_MS = 60 * 60 * 1000;
+const SKILL_SWEEP_MS = (() => {
+  const ms = Number(process.env.SPECIALIST_SUBAGENTS_SKILL_SWEEP_MS);
+  return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_SKILL_SWEEP_MS;
+})();
+
+function runSkillLoopSweep() {
+  try {
+    for (const spec of store.listRoles()) {
+      if (spec.skill_loop === false || spec.skill_refiner === true) continue;
+      skillLoopTick(spec.id);
+    }
+  } catch (err) {
+    lifeLog(`skill loop sweep: ${err.message}`);
+  }
 }
 
 // Run after the refiner has registered its outcome. Failure here must not
@@ -495,20 +521,26 @@ async function withSeat(started) {
   );
 }
 
+const BODY_LIMIT = 1024 * 1024;
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 1024 * 1024) {
-        reject(new Error('request body too large'));
-        req.destroy();
+      if (size > BODY_LIMIT) {
+        // Drain the remaining bytes without retaining them. Destroying the
+        // socket here would discard the HTTP 413 response.
+        if (size - chunk.length <= BODY_LIMIT) {
+          chunks.length = 0;
+          reject(Object.assign(new Error(`request body exceeds 1 MiB (${BODY_LIMIT} bytes)`), { status: 413 }));
+        }
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (size > BODY_LIMIT) return;
       const text = Buffer.concat(chunks).toString('utf8').trim();
       if (!text) return resolve({});
       if (String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -667,6 +699,7 @@ export async function route(req, res) {
   // Leaving through a door rather than by signal: a hard kill writes nothing to the life log, and the
   // whole point of the log is that a disappearance can be read afterwards.
   if (method === 'POST' && routePath === '/shutdown') {
+    await readBody(req);
     send(res, 200, { ok: true, pid: process.pid, stopping: true });
     lifeLog('shutdown requested over HTTP');
     setImmediate(() => {
@@ -677,12 +710,13 @@ export async function route(req, res) {
   }
   if (method === 'GET' && routePath === '/roles') {
     const roles = store.listRoles();
-    const settings = loadSettings(ROOT, roleNames());
+    const specs = roleSpecs();
+    const settings = loadSettings(ROOT, specs);
     const choice = readChoice(ROOT);
     const health = readBackendHealth(ROOT);
     return send(res, 200, roles.map((role) => {
       const network = Boolean(role.grant?.includes('web') || role.spawn?.args?.includes('--network'));
-      const plan = planFor(role.id, settings, choice, { network, backends: role.backends ?? null, health });
+      const plan = planFor(role.id, settings, choice, { network, backends: specs[role.id]?.backends ?? role.backends ?? null, health });
       const first = plan.chain[0] ?? null;
       return {
         ...role,
@@ -699,7 +733,7 @@ export async function route(req, res) {
     return send(res, 200, readChoice(ROOT));
   }
   if (method === 'GET' && routePath === '/backend/health') {
-    const settings = loadSettings(ROOT, roleNames());
+    const settings = loadSettings(ROOT, roleSpecs());
     const choice = readChoice(ROOT);
     const health = readBackendHealth(ROOT);
     return send(res, 200, { choice, health, summary: summarizeBackendHealth(settings, choice, health, Date.now(), lang) });
@@ -717,13 +751,25 @@ export async function route(req, res) {
     return;
   }
   if (method === 'GET' && routePath === '/presets') {
-    return send(res, 200, presetsView(loadSettings(ROOT, roleNames()), lang));
+    return send(res, 200, presetsView(roleSpecs(), lang));
   }
   if (method === 'POST' && routePath === '/presets') {
-    const checked = checkSettings(await readBody(req), roleNames(), lang);
+    const input = await readBody(req);
+    const specs = roleSpecs();
+    const checked = checkSettings(input, Object.keys(specs), lang);
     if (checked.error) return send(res, 400, { error: checked.error });
+    for (const [id, allowed] of Object.entries(restrictedBackends(specs))) {
+      const entry = checked.value.best[id];
+      if (entry && !allowed.includes(entry.kind)) {
+        return send(res, 400, { error: message(
+          `best.${id}.kind 只能是 ${allowed.join('、')} 之一，收到的是 ${entry.kind}。`,
+          `best.${id}.kind must be one of ${allowed.join(', ')} for this role. Got ${entry.kind}.`,
+          lang,
+        ) });
+      }
+    }
     saveSettings(ROOT, checked.value);
-    return send(res, 200, presetsView(checked.value, lang));
+    return send(res, 200, presetsView(specs, lang));
   }
   if (method === 'GET' && routePath === '/models') {
     return send(res, 200, await listModels({ fresh: url.searchParams.get('fresh') === '1', lang }));
@@ -950,6 +996,7 @@ export async function route(req, res) {
     const input = await readBody(req);
     // The kinds the service writes and later parses are not for callers: a hand-written task, exit,
     // usage or verdict event fabricates a run or overwrites a real one in cost_report (2026-09-30 review).
+    if (typeof input.kind !== 'string' || !input.kind.trim()) throw new Error('seat_record: kind must be a nonempty string');
     if (store.RESERVED_EVENT_KINDS.includes(input.kind)) {
       throw new Error(message(
         `seat_record 不能写事件类型「${input.kind}」：${store.RESERVED_EVENT_KINDS.join('、')} 这几种由服务自己写入，成本报告、定时和座位墙会照着读，手写一条就会伪造运行或改掉真实记录。要记一条备注，用别的类型，比如 note；要记验收结论，用 seat_verdict。`,
@@ -996,7 +1043,8 @@ export async function route(req, res) {
       input.parent = caller.id;
       input.owner = input.owner || caller.name || caller.id;
     }
-    const { seat, opened, first } = await withSeat(admit(input));
+    const level = normalizeLevel(input.level);
+    const { seat, opened, first } = await withSeat(admit({ ...input, level }));
     // Said in words, because the caller is a model (E-3, 2026-10-11): which expert took the task (name
     // and seat id), how many times it has been here, and why it was chosen — named by the caller,
     // the same directory, the same field, newly opened, or a one-shot with no directory.
@@ -1073,8 +1121,10 @@ export async function route(req, res) {
         lang,
       );
     }
+    if (level) note += message(`（本单指定档位：${level}）`, ` (tier for this run: ${level})`, lang);
     return send(res, 200, {
       seat, run: opened?.run ?? null,
+      ...(level ? { level } : {}),
       initial_route: first ? { backend: first.kind, model: first.model, level: first.level, effort: first.effort ?? null } : null,
       name: opened?.name ?? null, reused: Boolean(opened?.reused),
       ...(opened?.fork ? { fork: true, expert: opened.expert, ...(opened.fresh ? { fresh: true } : {}) } : {}),
@@ -1140,6 +1190,14 @@ export async function route(req, res) {
       text: skillLoop.candidatesText({ id: url.searchParams.get('id'), role: url.searchParams.get('role') || null, state: url.searchParams.get('state') || null }, lang),
       pending: store.listCandidates({ state: 'pending' }).length,
     });
+  }
+  if (method === 'POST' && routePath === '/skill-loop/rollback') {
+    const input = await readBody(req);
+    if (input.caller_seat) throw forbidden(message('座位不能回滚岗位 skill。', 'Seats cannot roll back role skills.', lang));
+    if (!String(input.role ?? '').trim()) throw new Error('skill-loop/rollback: role is required');
+    if (!String(input.reason ?? '').trim()) throw new Error('skill-loop/rollback: reason is required');
+    const result = skillLoop.rollbackSkill({ role: input.role, reason: input.reason, force: input.force === true });
+    return send(res, 200, { ok: true, ...result });
   }
   if (method === 'POST' && routePath === '/candidates/decide') {
     const input = await readBody(req);
@@ -1225,38 +1283,39 @@ export async function route(req, res) {
 // (exec.mjs runPost with `adopt`), counts it against the concurrency cap and does the normal
 // post-processing once the process is gone. On Windows the watchdog starts the daemon outside any job
 // object, so runtimes do survive a restart there (2026-09-30). A running seat whose runtime is gone
-// but which left a result file is adopted too, so its result is not lost; one with neither is
-// interrupted. Without this the surviving seat used to be reported dead once it finished.
+// but which left a result file is adopted too, unless a recorded stop makes that file a
+// checkpoint only. Startup also owns admissions stranded before the runtime was bound.
 function reconcileRunningSeats() {
-  const result = { adopted: 0, interrupted: 0 };
-  for (const seat of store.listSeats({ state: 'running' })) {
-    const finishedUnseen = fs.existsSync(path.join(DATA_DIR, 'run', seat.id, 'result.json'));
-    if (pidAlive(seat.pid) || finishedUnseen) {
+  const result = { adopted: 0, settled: 0 };
+  for (const seat of store.unsupervisedRuns({ startup: true })) {
+    // An open seat has not bound a worker. Its scratch directory may still
+    // contain a result from the previous task.
+    if (seat.state === 'running' && (pidAlive(seat.pid) || (!store.stoppedRunState(seat.id, seat.taskSeq)
+      && fs.existsSync(path.join(DATA_DIR, 'run', seat.id, 'result.json'))))) {
       adoptRun(seat);
       result.adopted += 1;
       continue;
     }
-    store.recordEvent({ seat: seat.id, kind: 'interrupted', body: `daemon startup: pid ${seat.pid ?? 'none'} is gone` });
-    store.setSeatState({ seat: seat.id, state: 'interrupted' });
-    result.interrupted += 1;
+    if (store.settleOrphan(seat, `daemon startup: pid ${seat.pid ?? 'none'} is gone`)) result.settled += 1;
   }
   return result;
 }
 
 function adoptRun(seat) {
   inFlight += 1;
-  const pending = runPost({ adopt: { seat: seat.id } });
-  track(pending);
-  // An adoption that cannot even start (role gone from roles.json, say) must not leave the seat
-  // 'running' with nobody watching it.
-  pending.catch((err) => {
-    try {
-      store.recordEvent({ seat: seat.id, kind: 'interrupted', body: `daemon startup: could not adopt the seat (pid ${seat.pid ?? 'none'}): ${err.message}` });
-      store.setSeatState({ seat: seat.id, state: 'interrupted' });
-    } catch {
-      // ledger trouble must not break startup
+  const pending = runPost({ adopt: { seat: seat.id } }).catch(async (err) => {
+    // A retired role cannot be adopted, but its old worker may still be
+    // writing. Keep its slot and directory reserved until it actually exits.
+    const reason = `daemon startup: could not adopt the seat (pid ${seat.pid ?? 'none'}): ${err.message}`;
+    lifeLog(reason);
+    const window = store.workerWindow(seat.id, seat.pid);
+    while (pidAlive(seat.pid) && await runtimeIdentity(seat.pid, window) !== 'gone') {
+      await new Promise(resolve => setTimeout(resolve, 1000));
     }
+    store.settleOrphan(seat, reason, { workerGone: true });
+    throw err;
   });
+  track(pending);
 }
 
 let exiting = false;
@@ -1325,9 +1384,9 @@ export function startDaemon({ port = Number(process.env.SPECIALIST_SUBAGENTS_POR
       // state off a daemon that has not yet told apart "runtime gone" from "runtime still here".
       try {
         const reconciled = reconcileRunningSeats();
-        if (reconciled.adopted || reconciled.interrupted) {
+        if (reconciled.adopted || reconciled.settled) {
           console.error(
-            `specialist-subagents daemon: restart check -> ${reconciled.adopted} seat(s) adopted, ${reconciled.interrupted} marked interrupted`
+            `specialist-subagents daemon: restart check -> ${reconciled.adopted} seat(s) adopted, ${reconciled.settled} settled from ledger`
           );
         }
       } catch (err) {
@@ -1341,6 +1400,7 @@ export function startDaemon({ port = Number(process.env.SPECIALIST_SUBAGENTS_POR
       }
       archiveFinished();
       setInterval(runSchedules, SCHEDULE_TICK_MS).unref();
+      if (timeRefineEnabled()) setInterval(runSkillLoopSweep, SKILL_SWEEP_MS).unref();
       // Signals are handled once, in registerLifeLogHandlers: it writes the 'signal' line and then exits,
       // and this 'exit' listener closes the ledger on the way out. Until 2026-09-30 SIGINT and SIGTERM
       // also had a listener here that called process.exit(0) first, so the signal line was never written.

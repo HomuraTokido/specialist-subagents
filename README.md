@@ -17,6 +17,8 @@ Switch MCP clients and pick up where the same subagent left off. Each seat keeps
 
 ## Quickstart
 
+The installation commands below are for a fresh checkout. If you already use a downstream edition, follow its local notes and check its preferences and data directory before switching copies.
+
 ### Install with your AI agent
 
 Paste this into a coding agent that can run local commands and configure MCP. You can also [install manually](#manual-installation).
@@ -94,6 +96,8 @@ Search uses `node tools/web-search.mjs "query"`, configured with `agentWebSearch
 
 When `hwiki` is installed, the role searches local notes first and writes newly sourced findings through `hwiki ai-note`. Otherwise it returns conclusions and source links directly; missing `hwiki` is not unfinished work.
 
+When the daemon finds `hwiki` on its PATH, web research requires a backend that can write notes through that CLI. Routing skips Codex (read-only) and Grok (limited to the domain workspace) in this case, including during fallback. If no allowed backend remains, the service explains why before opening a seat. Without the CLI, Codex can use native web search in its read-only sandbox. An MCP registration alone does not install the CLI.
+
 ## Why use specialist-subagents?
 
 | Task | How it works |
@@ -159,7 +163,7 @@ Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `Mapl
 
 `src/cli-runner.mjs` supports subscription CLIs `codex`, `grok`, `claude`, and Antigravity's `agy`; metered DeepSeek uses `pi` through `src/seat-runner.mjs`. `SPECIALIST_AGY_BIN` overrides `agy`'s path; an explicitly empty or nonexistent override does not fall back.
 
-[presets.json](./presets.json) defines order, `standard` / `max` models, effort, context sizes, compaction, and per-role `best` choices. Current examples: Codex `gpt-6.1-sol`, Antigravity standard `gemini-4-hydrogen-medium`, max `claude-opus-5-5-high`. The wall offers best defaults, a named backend, and lightning (`max`) tier; overrides live in `.data/backend-prefer.json` and `.data/presets.json`. Best defaults prioritize role fit and capability without cost preference; routing still considers health and quota. Network roles skip Codex on all platforms because its default sandbox lacks external networking. High-threshold Codex compaction (`compact.codex` / `model_context_window`) and pending end-to-end evidence: [doc/impl/compaction.md](./doc/impl/compaction.md).
+[presets.json](./presets.json) defines order, `standard` / `max` models, effort, context sizes, compaction, and per-role `best` choices. Current examples: Codex `gpt-6.1-sol`, Antigravity standard `gemini-4-hydrogen-medium`, max `claude-opus-5-5-high`. The wall offers best defaults, a named backend, and lightning (`max`) tier; overrides live in `.data/backend-prefer.json` and `.data/presets.json`. Best defaults prioritize role fit and capability without cost preference; routing still considers health and quota. Web-enabled roles can use Codex native search without opening shell network access. High-threshold Codex compaction (`compact.codex` / `model_context_window`) and pending end-to-end evidence: [doc/impl/compaction.md](./doc/impl/compaction.md).
 
 Before dispatch, `src/presets.mjs` combines `.data/backend-health.sqlite` (read-only legacy `.data/backend-health.json` compatibility when absent) with the latest local Codex rollout 5-hour/weekly quota readings. Authentication/subscription restrictions cool for **30 minutes**; exhausted quota until a known reset (**15-minute fallback** if unknown); startup failures for **5 minutes**. High pressure moves Codex later; explicit user pinning preserves its high-pressure preference unless full or cooling.
 
@@ -167,13 +171,66 @@ Codex usage includes the change in thread totals for this run, including the clo
 
 The cost report shows how many runs in each group can be priced. It divides the cost of all priced runs by the number of accepted priced runs. Missing usage or prices leave verdicts intact and contribute to neither side of that calculation. Metered estimates use the recorded amount. API equivalents use the recorded estimate or [list prices](./src/pricing.mjs) for a known model ID. Check your provider's bill for actual charges.
 
-Existing `.data/presets.json` overrides take precedence over repository `presets.json`; check local overrides when an updated default appears unchanged.
+Best defaults start with `presets.json`. Role preferences in `preferences.json` override those defaults. Valid local choices in `.data/presets.json` take precedence for the corresponding roles.
 
 Failure **before work** can fall through to the next backend. Failure **after work** preserves the scene, lists changed files, and stops automatic retry. Exception: a `model_refusal*` safety-filter event allows one fresh session without history to take over, recorded as `takeover`.
 
 For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`. The leader sees dispatch/result/verdict tools; ordinary roles cannot delegate further.
 
-## MCP Tools: All 19
+## Checkout preferences
+
+An optional `preferences.json` at the repository root supplies process defaults. The three switches default to off when absent. A matching environment variable set to `1` or `0` overrides the file. Restart the affected processes after editing it.
+
+| Field | Behavior |
+|---|---|
+| `refineByAge` | Enables time-based refinement. Override with `SPECIALIST_SUBAGENTS_REFINE_BY_AGE`. |
+| `compactContext` | Reduces the ordinary worker context. Override with `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`. |
+| `windowsUserEnvironmentFallback` | If the default Windows Antigravity CLI uses Gemini and lacks the inherited key, allow it to resolve the key from the current Windows user's environment. Explicit CLI paths and custom endpoints disable this lookup. Override with `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`. Never put a key in this file. |
+
+Set `"language": "zh"` or `"language": "en"` to choose a default for this checkout. `SPECIALIST_SUBAGENTS_LANG` takes precedence.
+
+For example, `{"compactContext": true}` enables only compact context. A malformed file, an unknown key or a non-boolean switch stops loading with an error. The maintenance API `archivePlan(db, { includeLegacy: true })` can additionally identify historical directory seats for roles now addressed by domain. Ordinary archival does not opt in.
+
+### Per-role preferences
+
+Use registered role IDs under `roles` in `preferences.json`. For example, Explorer can keep using its current skill while opting out of automatic refinement.
+
+```json
+{
+  "roles": {
+    "explorer": {
+      "preferredBackend": "codex",
+      "preferredLevel": "standard",
+      "backends": ["codex", "claude", "deepseek"],
+      "skillLoop": false,
+      "useSkill": true
+    }
+  }
+}
+```
+
+- `preferredBackend` and `preferredLevel` set the best default provider and tier (`standard` or `max`). Saved local choices apply per role. Per-run tier overrides and health-based routing still apply.
+- `backends` is an ordered, nonempty list of unique providers. It cannot expand the registered role's allowed set. Put `deepseek` last if included because it ends fallback. Settings only offers allowed providers. A previously saved provider that is no longer allowed falls back to an allowed default without discarding the saved tier.
+- `skillLoop` controls automatic refinement. Independently, `useSkill` controls whether the standard runner includes the role skill before memory. Omitted fields inherit repository defaults.
+- Only these five fields are supported. Preferences cannot replace grants, contracts, commands or arbitrary launch arguments. Restart affected processes after editing preferences. Validate with `node src/role-contract.mjs` before startup.
+
+## Additions-only downstream editions
+
+To inherit every upstream file unchanged, add `PUBLIC_BASE` to the downstream repository. Put the full ID of the imported upstream commit on one line. Standalone projects can omit the file.
+
+- Run `npm run check:shared` to check all paths tracked by the baseline. The same check runs with `npm test` and in CI. Standalone checkouts report that no baseline is configured.
+- New files are welcome in any directory. Existing files must keep their paths, contents, types and executable bits. The check examines both the index and the worktree. A local `upstream` checkout also enables a live comparison of upstream state and file bytes.
+- The check runs offline. Keep the baseline commit available locally. To update, merge the new upstream revision, resolve any collisions with local additions, point `PUBLIC_BASE` at that upstream revision and stage it with `git add PUBLIC_BASE` before running the check. The pin must be reachable from the imported history and its tree must not contain a downstream marker. Verify the upstream identity when choosing the revision. An offline check cannot authenticate its publisher.
+
+## MCP tools by host and profile
+
+`seat_start` accepts `level: "standard"` or `"max"` for one run. A subsequent dispatch keeps the wall’s global settings. In Settings each model menu always shows the complete catalog, including any saved value currently absent from it. Choose **Custom model…** at the bottom to enter an unlisted model.
+
+After the MCP handshake, Codex and Antigravity omit `task_wait` and refuse cached calls to it. Follow `seat_start.next`. Codex uses a completion notification and `task_result` for the same run. If no notification was registered, retrieve the result by run ID later. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
+
+Two optional policies accept `1` (on) or `0` (off) in the service environment. `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` reduces ordinary worker context while retaining project rules. `SPECIALIST_SUBAGENTS_REFINE_BY_AGE` also checks low-volume roles every hour. With at least two new difficulties and the oldest at least 14 days old, it can dispatch a refiner and incur model usage. Adjust the thresholds with `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT` and `SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS`. Both policies are off by default. Existing five-item batch refinement stays enabled.
+
+Use `node bin/specialist-subagents.mjs rollback <role> --reason "why"` or `skill_rollback` to restore a previous backup. A missing backup blocks restoration. Inspect local edits before using `--force` to override the current file check.
 
 `src/mcp-stdio.mjs` owns no persistent state. At handshake it reads [dispatch/team-leader.md](./dispatch/team-leader.md) as MCP `instructions`; `dispatch_guide` serves the main or role-specific guide on demand. Public tool/CLI names and IDs such as `seat-coder-16` remain stable; a seat denotes a persistent specialist identity.
 
@@ -184,7 +241,7 @@ For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `S
 | Dispatch and results (4) | `seat_start`, `task_wait`, `task_result`, `task_cancel` | `seat_start` returns seat/run IDs immediately; accepts `cwd`, `domain`, `topic`, named `seat`, and `fork: "context" \| "fresh"`. `task_wait` blocks for the report; `task_result` retrieves it. `task_cancel` ends the process tree, keeping seat and ledger. |
 | Roles and seats (7) | `role_list`, `seat_list`, `seat_show`, `seat_rename`, `seat_close`, `seat_merge`, `seat_split` | Live role/backend/quota information; list, inspect, rename, archive, merge with handoff, or split by topic. |
 | Verdict and memory (3) | `seat_verdict`, `memory_write`, `memory_read` | `accepted` / `revised` / `rejected`; latter two feed difficulties. Memory: 4000 characters/item, 4096-byte injection budget; `fact` before `lesson` / `note`. |
-| Difficulties and evolution (4) | `difficulty_report`, `difficulty_decide`, `candidates`, `candidate_decide` | Inspect/adjudicate evidence; review skill candidate diffs and `enable` / `reject` / `defer` / `supersede`. Hidden and disabled under `--profile core`. |
+| Difficulties and evolution (5) | `difficulty_report`, `difficulty_decide`, `candidates`, `candidate_decide`, `skill_rollback` | Inspect/adjudicate evidence; review skill candidate diffs and `enable` / `reject` / `defer` / `supersede`. Hidden and disabled under `--profile core`. |
 | Dispatch guide (1) | `dispatch_guide` | Read the leader guide or `dispatch/<role>.md`. |
 
 ## Core Mechanisms
@@ -212,7 +269,7 @@ After a `commit_after_run` role finishes, the service stages and locally commits
 
 Hwiki's own CLI / MCP tools only make local commits, without network synchronization. However, `librarian` defaults to `sync_remote: true`. Explicitly setting `git config --local claude.allowPush true` in the target repository authorizes this service to pull and `git push` before/after librarian work. Hwiki leak screening protects the retrieval index (`document-index`), not file writes or local git commits.
 
-The HTTP control plane validates `Host` against `127.0.0.1`, `localhost`, and `[::1]`. On non-GET/HEAD requests, `Origin`, when present, must exactly match this port's `http://127.0.0.1` or `http://localhost`; `Sec-Fetch-Site` must be `same-origin` / `none` when present. Nonempty JSON bodies require `Content-Type: application/json`; `POST /shutdown` accepts an empty body.
+The HTTP control plane validates `Host` against `127.0.0.1`, `localhost`, and `[::1]`. On non-GET/HEAD requests, `Origin`, when present, must exactly match this port's `http://127.0.0.1` or `http://localhost`; `Sec-Fetch-Site` must be `same-origin` / `none` when present. Nonempty JSON bodies require `Content-Type: application/json`; `POST /shutdown` accepts an empty body. Requests larger than 1 MiB return HTTP 413.
 
 `Origin` / `Sec-Fetch-Site` checks stop browser cross-site requests. Without `SPECIALIST_SUBAGENTS_TOKEN`, any local non-browser process omitting these headers can call `/seat/start`, `/presets`, and `/shutdown`, including dispatching shell-capable roles using the current user's CLI login. Set the token on multi-user machines, shared servers, or machines with untrusted local scripts.
 
@@ -233,7 +290,7 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 | `pool` | Shows running tasks and the number of active experts in the last 30 days. An unreachable service reports an unknown pool without blocking. |
 | `wait <seat\|run> [--timeout s]` | Wait and print the same result as `task_result`. Default 6 hours, maximum 24; exit codes `0` done, `1` abnormal end, `2` usage error, `3` timeout. |
 | `refine <role>` | Request a skill-refinement eligibility check. |
-| `mcp` | Thin stdio forwarding shell; `--profile core` hides and disables four skill-refinement tools. Connects to an existing daemon without spawning one. |
+| `mcp` | Thin stdio forwarding shell; `--profile core` hides and disables five skill-refinement tools. Connects to an existing daemon without spawning one. |
 | `demo` | Real model dispatch after onboarding checks. |
 
 The pool counts open directory and domain experts that received work in the last 30 days. It excludes hand-off requests, one-shot seats, forks and refiners. Existing integrations can still use the per-role `text` from `GET /pool`. New clients can read `running`, `active_30d` and `summary`.
@@ -260,7 +317,7 @@ When an expert writes a hand-off, the service supplies its expertise, unfinished
 | Setting | Meaning |
 | --- | --- |
 | `SPECIALIST_SUBAGENTS_PORT` | Daemon port, default `43130`. |
-| `SPECIALIST_SUBAGENTS_LANG` | English by default; values starting with `zh` enable Chinese. Browser `?lang=en\|zh` overrides the daemon default. |
+| `SPECIALIST_SUBAGENTS_LANG` | Overrides the checkout language. Values starting with `zh` enable Chinese. The default is English. Browser `?lang=en\|zh` overrides the daemon default. |
 | `SPECIALIST_SUBAGENTS_TOKEN` | Optional Bearer authentication; same value on daemon/clients. |
 | `SPECIALIST_AGY_BIN` | Exact `agy` override; without override, home default then PATH. Explicit overrides never fall back. |
 | `SPECIALIST_SUBAGENTS_DB` | Ledger path, default `.data/ledger.sqlite3`. |
@@ -273,9 +330,9 @@ When an expert writes a hand-off, the service supplies its expertise, unfinished
 
 The OS owns daemon lifetime, preventing client Job Object / cgroup shutdown from ending active seats. Install separately:
 
-- Windows: `pwsh -File tools/install-watchdog.ps1` registers login entry `specialist-subagents-watchdog.vbs`, checks `/health` every minute, and starts an unreachable daemon.
+- Windows: `pwsh -File tools/install-watchdog.ps1 -Install` registers login entry `specialist-subagents-watchdog.lnk` (use `-Remove` instead of `-Install` to disable it), checks `/health` every minute, and starts an unreachable daemon.
 - macOS: `bash tools/install-watchdog.sh` registers a LaunchAgent.
-- Linux: `bash tools/install-watchdog-linux.sh` registers systemd user service `specialist-subagents-watchdog.service`; `--remove` uninstalls it.
+- Linux: `bash tools/install-watchdog-linux.sh --install` registers systemd user service `specialist-subagents-watchdog.service`; `--remove` uninstalls it.
 
 ## Tests, Spec Authority, and PRD Acceptance
 

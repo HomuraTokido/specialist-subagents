@@ -9,6 +9,7 @@
 // nobody declared. Both are checked at startup, and a mismatch refuses the start: no port is bound,
 // nothing runs on a boundary that does not match its own spec.
 
+import { loadRoles } from './role-config.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,7 +18,6 @@ import { checkExpectedTraces } from './expected-traces.mjs';
 import { checkCompact, KINDS, message } from './presets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ROLES_FILE = path.join(ROOT, 'roles.json');
 
 // The one place the two vocabularies meet: a capability name -> the runtime tool names it means.
 // This table is the assertion itself, not a comment about one (FR-16): a role may not declare one
@@ -372,9 +372,9 @@ function okLine(id, spec) {
 export function checkRoleSpecs() {
   let roles;
   try {
-    roles = JSON.parse(fs.readFileSync(ROLES_FILE, 'utf8'));
+    roles = loadRoles(ROOT);
   } catch (err) {
-    return { roles: [], ok: [], warnings: [], failures: [message(`roles.json 读不动：${err.message}`, `Could not read roles.json: ${err.message}`)] };
+    return { roles: [], ok: [], warnings: [], failures: [message(`加载岗位配置失败：${err.message}`, `Could not load role configuration: ${err.message}`)] };
   }
   const failures = [];
   const warnings = [];

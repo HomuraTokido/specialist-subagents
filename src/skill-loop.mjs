@@ -1,12 +1,12 @@
 // specialist-subagents skill loop, the second half (2026-10-01, architecture-v2 step 4).
 //
-// Difficulties pile up in the ledger. When one role has SKILL_LOOP_BATCH new ones since its last
-// candidate, the service dispatches the refiner on its own and hands it every open difficulty of the
+// Difficulties pile up in the ledger. When a role reaches its batch size or the optional age threshold,
+// the service dispatches the refiner on its own and hands it every open difficulty of the
 // role, grouped by class and ordered by how many runs each class showed up in (2026-10-25); the refiner
 // writes a candidate version of that role's skill into a scratch directory, or says that no change is
-// needed; the service registers either answer. Nothing here enables anything:
-// a candidate becomes the role's skill only through decideCandidate with decision "enable", the one
-// place this module writes into HSkills. No evals, no replays: whether it helped shows as the same
+// needed; the service registers either answer. A candidate becomes the role's skill only through
+// decideCandidate with decision "enable". An explicit rollback restores the previous file.
+// No evals, no replays: whether it helped shows as the same
 // class of difficulty not coming back, and a recurrence is just new evidence for the next batch.
 //
 // What the ledger owns is in store.mjs (tables, counting). What lives here is the policy: when to
@@ -19,13 +19,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as store from './store.mjs';
+import { timeRefineEnabled } from './options.mjs';
 import { callerLabel, resolveSkillsRoot, skillNameFor, skillRefinerOf, timeoutMinutes } from './role-contract.mjs';
 import { language, message } from './presets.mjs';
 import { checkSkillText, skillBody } from './skill-text.mjs';
 
-// After a failed refiner run the same role waits this long before the next attempt. Attempts start
-// only when a run of that role ends or a verdict is recorded, never on a timer, so this is the
-// guard against a burst of runs retrying a refiner that cannot succeed.
+// After a failed refiner run the same role waits this long before any trigger may retry it.
 // The environment variable only exists so a test can watch the wait end in milliseconds.
 const retryEnv = process.env.SPECIALIST_SUBAGENTS_REFINE_RETRY_MS;
 export const REFINE_RETRY_AFTER_MS = retryEnv !== undefined && retryEnv !== '' && Number(retryEnv) >= 0 ? Number(retryEnv) : 30 * 60 * 1000;
@@ -45,6 +44,22 @@ const SHOW_DIFF_CHARS = 8000;
 const HSKILLS_WRITING_SPEC = ['skills', 'skill-creator', 'SKILL.md'];
 
 const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
+
+// S-6. Read these settings at the point of use, including for manual requests.
+const DAY_MS = 24 * 3600 * 1000;
+export const SKILL_LOOP_TIME_MIN_COUNT = 2;
+export const SKILL_LOOP_TIME_DAYS = 14;
+
+export function refineTimeMinCount() {
+  const n = Number(process.env.SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT);
+  return Number.isInteger(n) && n > 0 ? n : SKILL_LOOP_TIME_MIN_COUNT;
+}
+
+export function refineTimeWindowMs() {
+  const days = Number(process.env.SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS);
+  return (Number.isFinite(days) && days > 0 ? days : SKILL_LOOP_TIME_DAYS) * DAY_MS;
+}
+
 const flat = (text, max) => {
   const one = String(text ?? '').replace(/\s+/g, ' ').trim();
   return one.length > max ? `${one.slice(0, max - 1)}…` : one;
@@ -60,7 +75,7 @@ function localTime(iso) {
 
 // Windows refuses to rename over a file another program holds open without delete sharing (an editor,
 // an indexer, antivirus) and does not retry by itself; those holds are usually brief. Retried here for
-// about a second and a half, synchronously: this runs only when the lead enables a candidate.
+// about a second and a half, synchronously, during enable and rollback.
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 function renameWithRetry(from, to) {
   const delays = [20, 40, 80, 160, 320, 480, 480];
@@ -563,7 +578,7 @@ function skipped(reason) {
 }
 
 // Start the refiner for `role` if it is due. Safe to call at any time and as often as you like: it
-// starts at most one run, and only when this role has a full batch of new difficulties, no candidate
+// starts at most one run, and only when this role meets a count or age threshold, has no candidate
 // waiting for review (a second one would be written against a skill the first may still change),
 // no refiner already at work for it, and no failed attempt in the last REFINE_RETRY_AFTER_MS.
 // `dispatch({ role, task, cwd })` starts the refiner run and resolves to { seat }; it rejects with a
@@ -571,7 +586,7 @@ function skipped(reason) {
 // `hasRoom()` (optional) says whether the limit has room now. It is asked before anything is written:
 // from that question to the dispatch call everything here is synchronous, so the answer still holds,
 // and a full limit no longer leaves a scratch directory behind that no row points to (2026-10-01 review).
-export async function maybeRefine({ role, dispatch, hasRoom = null, lang = language() }) {
+export async function maybeRefine({ role, dispatch, hasRoom = null, lang = language(), nowMs = Date.now() }) {
   reconcileRuns();
   if (!store.roleSpec(role)) return skipped(message('岗位不存在', 'Role does not exist', lang));
   if (store.roleSpec(role).skill_loop === false) {
@@ -600,15 +615,39 @@ export async function maybeRefine({ role, dispatch, hasRoom = null, lang = langu
     return skipped(message('上次提炼失败不久，先不重试', 'Previous refinement attempt failed recently; waiting before retry', lang));
   }
   const fresh = store.newDifficulties(role);
-  if (fresh.length < store.SKILL_LOOP_BATCH) {
-    return skipped(message(
+  const batchDue = fresh.length >= store.SKILL_LOOP_BATCH;
+  if (!batchDue) {
+    const head = message(
       `新困难 ${fresh.length} 条，不到 ${store.SKILL_LOOP_BATCH} 条`,
       `${fresh.length} new difficulties accumulated; ${store.SKILL_LOOP_BATCH} required`,
       lang,
-    ));
+    );
+    if (!timeRefineEnabled()) return skipped(head);
+    let oldestMs = Infinity;
+    for (const { at } of fresh) {
+      // The ledger stores ISO dates. Date.parse alone accepts stray numbers and rolls
+      // impossible days such as February 30 into the following month.
+      const date = /^(\d{4}-\d{2}-\d{2})(?:T|$)/.exec(at)?.[1];
+      if (!date) continue;
+      const ms = Date.parse(at);
+      if (Number.isFinite(ms) && new Date(date).toISOString().startsWith(date)) oldestMs = Math.min(oldestMs, ms);
+    }
+    if (!Number.isFinite(oldestMs)) return skipped(head);
+    const ageMs = Math.max(0, nowMs - oldestMs);
+    const minCount = refineTimeMinCount();
+    const windowMs = refineTimeWindowMs();
+    if (!(fresh.length >= minCount && ageMs >= windowMs)) {
+      const days = (ageMs / DAY_MS).toFixed(1);
+      const windowDays = windowMs / DAY_MS;
+      return skipped(message(
+        `${head}（最老一条已过 ${days} 天；时间窗兜底门槛为至少 ${minCount} 条且满 ${windowDays} 天）`,
+        `${head} (oldest is ${days} days old; age trigger requires at least ${minCount} difficulties and ${windowDays} days)`,
+        lang,
+      ));
+    }
   }
 
-  // SKILL_LOOP_BATCH only decides when. What the refiner gets is every open difficulty of the role,
+  // The thresholds only decide when. What the refiner gets is every open difficulty of the role,
   // grouped by class and ordered by how many runs each class showed up in, so one candidate covers a
   // whole backlog and nothing chains. The candidate records one row per class, its newest: the lead
   // judges each class once, and the baseline moves past everything the refiner was shown. Until
@@ -638,7 +677,7 @@ export async function maybeRefine({ role, dispatch, hasRoom = null, lang = langu
     );
     const { seat } = await dispatch({ role: refiner, task: taskFor({ role, name: target.name, workDir, count: classes.length, total: fresh.length }), cwd: workDir });
     store.updateCandidateRun(runId, { seat });
-    return { started: true, run: runId, seat, difficulty_ids: classes.map((c) => c.latest.seq) };
+    return { started: true, run: runId, seat, difficulty_ids: classes.map((c) => c.latest.seq), trigger: batchDue ? 'batch' : 'time' };
   } catch (err) {
     if (err?.status === 429) {
       // Only reached without hasRoom. Not an attempt: the row goes, and so does the scratch directory this
@@ -1095,7 +1134,7 @@ function normalizeVerdicts(candidate, verdicts, lang = language()) {
 
 // Record the lead's judgments of a candidate's difficulties and, when `decision` is given, act on it.
 // Judgments are saved first and stay saved when the decision is refused, so a refusal never costs the
-// lead the verdicts already given. enable is the only path that writes into HSkills.
+// lead the verdicts already given. Only an enable decision writes a candidate into HSkills.
 export function decideCandidate({ id, verdicts = [], decision = null, note = null, force = false } = {}, lang = language()) {
   const candidate = store.getCandidate(id);
   if (!candidate) {
@@ -1194,6 +1233,68 @@ export function decideCandidate({ id, verdicts = [], decision = null, note = nul
   return enableCandidate(candidate, { judged, kept, note, force }, lang);
 }
 
+// An unreadable file cannot safely be treated as an absent file, even with force.
+function currentSkillFile(file) {
+  try {
+    return fs.readFileSync(file);
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function replaceSkillFile(file, bytes) {
+  const temp = path.join(path.dirname(file), `.SKILL.md.${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(temp, bytes, { flag: 'wx' });
+    renameWithRetry(temp, file);
+  } catch (err) {
+    if (err.code !== 'EEXIST') {
+      try { fs.rmSync(temp, { force: true }); } catch { /* preserve the write error */ }
+    }
+    throw err;
+  }
+}
+
+// Keep the verdicts outside this transaction. On a ledger error restore only our own write,
+// leaving any intervening edit and the backup intact for manual recovery (failure paths pending verification).
+function recordReplacement({ target, body, current, previousFile, role, version, candidateId = null, note, kept = '' }, lang) {
+  try {
+    const handed = skillBody(body);
+    store.inTransaction(() => {
+      store.recordSkillVersion({
+        role, skill: target.name, version, candidateId, file: target.file, sha256: sha256(body),
+        bodySha256: handed ? sha256(handed) : null, previousFile, note,
+      });
+      if (candidateId !== null) store.setCandidateState(candidateId, 'active', note);
+    });
+  } catch (err) {
+    const failure = message(
+      `${kept}${target.file} 台账写入失败（${err.message}）`,
+      `${kept}Failed to record ${target.file} in the ledger (${err.message})`,
+      lang,
+    );
+    try {
+      if (!fs.readFileSync(target.file).equals(Buffer.from(body))) {
+        throw new Error(message('文件又被修改过', 'file changed again', lang));
+      }
+      if (current === null) fs.unlinkSync(target.file);
+      else replaceSkillFile(target.file, current);
+    } catch (restoreError) {
+      throw new Error(message(
+        `${failure}，恢复失败（${restoreError.message}）。请核对现行文件和台账，原文件备份：${previousFile ?? '原先无文件'}。`,
+        `${failure}. Recovery failed (${restoreError.message}). Check the active file and ledger. Backup: ${previousFile ?? 'no original file'}.`,
+        lang,
+      ));
+    }
+    throw new Error(message(
+      `${failure}，已恢复写入前的文件状态。`,
+      `${failure}. Restored the previous file state.`,
+      lang,
+    ));
+  }
+}
+
 function enableCandidate(candidate, { judged, kept, note, force }, lang = language()) {
   const real = candidate.difficulty_ids.filter((difficultyId) => judged.get(difficultyId) === 'real');
   if (!real.length) {
@@ -1244,7 +1345,7 @@ function enableCandidate(candidate, { judged, kept, note, force }, lang = langua
       lang,
     ));
   }
-  const current = readText(target.file);
+  const current = currentSkillFile(target.file);
   if (!force && (current === null ? candidate.base_sha !== null : sha256(current) !== candidate.base_sha)) {
     throw new Error(message(
       `${kept}这份候选写成之后，${target.name} 的现行 skill 变过了（${current === null ? '文件没了' : '内容不同'}），直接启用会盖掉那些改动，没有写。办法：退回它，让下一批困难照现在的 skill 重新提炼；或者你把候选文件 ${candidate.file} 手工合并好，再带 force: true 启用。`,
@@ -1255,21 +1356,12 @@ function enableCandidate(candidate, { judged, kept, note, force }, lang = langua
   let previousFile = null;
   if (current !== null) {
     previousFile = path.join(path.dirname(candidate.file), `before-v${candidate.version}.SKILL.md`);
-    fs.writeFileSync(previousFile, current, 'utf8');
+    replaceSkillFile(previousFile, current);
   }
   fs.mkdirSync(target.dir, { recursive: true });
-  const temp = path.join(target.dir, `.SKILL.md.${process.pid}.tmp`);
-  fs.writeFileSync(temp, body, 'utf8');
   try {
-    renameWithRetry(temp, target.file);
+    replaceSkillFile(target.file, body);
   } catch (err) {
-    // Nothing of this attempt may stay in HSkills: the temp file holds the whole candidate text and no
-    // ledger row would point at it.
-    try {
-      fs.rmSync(temp, { force: true });
-    } catch {
-      // the message below still tells the lead what happened
-    }
     const held = RENAME_RETRY_CODES.has(err?.code);
     throw new Error(held
       ? message(
@@ -1283,17 +1375,10 @@ function enableCandidate(candidate, { judged, kept, note, force }, lang = langua
         lang,
       ));
   }
-  try {
-    const handed = skillBody(body);
-    store.recordSkillVersion({ role: candidate.role, skill: target.name, version: candidate.version, candidateId: candidate.id, file: target.file, sha256: sha256(body), bodySha256: handed ? sha256(handed) : null, previousFile, note: note ? String(note).trim() : null });
-    store.setCandidateState(candidate.id, 'active', note ? String(note).trim() : null);
-  } catch (err) {
-    throw new Error(message(
-      `${kept}${target.file} 已经写好了，但台账没记上（${err.message}）：这是半截状态，用 candidates 看 #${candidate.id} 的状态，让维护服务的人补记 skill_versions。`,
-      `${kept}${target.file} was written, but recording it in the ledger failed (${err.message}): partial state; inspect candidate #${candidate.id} with candidates and backfill skill_versions.`,
-      lang,
-    ));
-  }
+  recordReplacement({
+    target, body, current, previousFile, kept, role: candidate.role, version: candidate.version,
+    candidateId: candidate.id, note: note ? String(note).trim() : null,
+  }, lang);
   const dropped = candidate.difficulty_ids.filter((difficultyId) => judged.get(difficultyId) !== 'real');
   return [
     message(
@@ -1317,4 +1402,129 @@ function enableCandidate(candidate, { judged, kept, note, force }, lang = langua
       lang,
     ),
   ].filter(Boolean).join('\n');
+}
+
+// ---- S-7. Roll back the latest enable or rollback, keeping both versions in the ledger. ----
+function rollbackBackup(latest, target, lang) {
+  const { role, version, previous_file: file } = latest;
+  if (!file) {
+    throw new Error(message(
+      `${role} 当前版本 v${version} 启用前没有既有 skill 备份，服务不会删除外部 skills 文件。`,
+      `No previous skill backup for ${role} v${version}. The service will not delete the external skill file.`,
+      lang,
+    ));
+  }
+  const bound = candidateBoundary(role, { file, dir: target.dir }, lang);
+  if (bound.problems.length) throw new Error(`${bound.problems.join(' ')} ${boundaryWhy(lang)}`);
+  // A pending candidate or a link to another file is never a backup.
+  const name = latest.candidate_id === null ? `before-rollback-v${version}.SKILL.md` : `before-v${version}.SKILL.md`;
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (path.basename(file) !== name || (stat && (!stat.isFile()
+    || !isInside(fs.realpathSync(bound.home), fs.realpathSync(file))))) {
+    throw new Error(message(
+      `${role} v${version} 的备份路径无效：${file}。什么都没有写。`,
+      `Invalid backup path for ${role} v${version}: ${file}. Nothing was written.`,
+      lang,
+    ));
+  }
+  const body = readText(file);
+  if (!body?.trim()) {
+    throw new Error(message(
+      `${role} 的 v${version} 备份 ${file} 读不到或是空的，无从回滚；什么都没有写。`,
+      `Backup for ${role} v${version} is missing, unreadable or empty: ${file}. Nothing was written.`,
+      lang,
+    ));
+  }
+  const problems = checkSkillText(body, target.name, { skillsDir: path.join(target.root, 'skills') });
+  if (problems.length) {
+    throw new Error(message(
+      `备份 ${file} 过不了检查，没有写进 HSkills：${problems.join('；')}。`,
+      `Backup ${file} failed validation. Nothing was written to HSkills. ${problems.join('; ')}.`,
+      lang,
+    ));
+  }
+  return body;
+}
+
+function rollbackResult(from, version, backup, reason, lang) {
+  const { role, skill, file, previous_file: restored } = from;
+  const text = [
+    message(
+      `${role} 的 skill ${skill} 已从 v${from.version} 回滚，原因：${reason}。已从 ${restored} 恢复到 ${file}，台账记录为 v${version}。`,
+      `Rolled back ${role} skill ${skill} from v${from.version}. Reason: ${reason}. Restored ${file} from ${restored} and recorded v${version}.`,
+      lang,
+    ),
+    backup ? message(
+      `回滚前的文件备份在 ${backup}。要撤销这次回滚，请说明新的原因再回滚一次。`,
+      `The replaced file is backed up at ${backup}. To undo this rollback, roll back again with a new reason.`,
+      lang,
+    ) : message('回滚前磁盘上没有这个文件，未另存备份。', 'There was no file to back up before rollback.', lang),
+    message(
+      `目标 skills 仓库的 git 没有动。${role} 从下一单起带回滚后的版本，续接旧会话时会在任务前补上变更的正文。`,
+      `Git history in the target skills repository was left untouched. ${role} picks up the restored version on its next run. Resumed sessions receive changed text before the task.`,
+      lang,
+    ),
+  ].join('\n');
+  return { role, skill, from_version: from.version, version, file, restored_from: restored, backup_file: backup, reason, text };
+}
+
+export function rollbackSkill({ role, reason, force = false } = {}, lang = language()) {
+  role = String(role ?? '').trim();
+  reason = typeof reason === 'string' ? reason.trim() : '';
+  if (!role) throw new Error(message('回滚必须指定岗位（role）', 'rollback: role is required', lang));
+  if (!store.roleSpec(role)) throw new Error(message(`岗位 ${role} 不存在`, `Role ${role} does not exist`, lang));
+  if (!reason) throw new Error(message('回滚必须说明原因（reason）', 'Rollback requires a reason', lang));
+  const [latest, prior] = store.skillVersions({ role });
+  if (!latest) {
+    throw new Error(message(
+      `${role} 还没有经本服务启用过的 skill 版本，无从回滚。`,
+      `No enabled skill version for ${role} to roll back.`,
+      lang,
+    ));
+  }
+  const target = skillTarget(role);
+  if (!target.root || !isDirectory(path.join(target.root, 'skills'))) {
+    throw new Error(message(
+      '找不到外部 skills 目录。请配置 SPECIALIST_SUBAGENTS_SKILLS 后再回滚。',
+      'External skills directory not found. Set SPECIALIST_SUBAGENTS_SKILLS before rolling back.',
+      lang,
+    ));
+  }
+  if (latest.skill !== target.name || path.resolve(latest.file) !== path.resolve(target.file)) {
+    throw new Error(message(
+      `${role} 的 skill 名称或位置已改变，拒绝将 v${latest.version} 的备份写到 ${target.file}。`,
+      `Skill name or location changed for ${role}. Refusing to restore the v${latest.version} backup to ${target.file}.`,
+      lang,
+    ));
+  }
+  const current = currentSkillFile(target.file);
+  const unchanged = current !== null && sha256(current) === latest.sha256;
+  if (!unchanged && force !== true) {
+    throw new Error(message(
+      `${role} 的现行 skill（${target.file}）在 v${latest.version} 之后被改过（${current === null ? '文件不存在' : '内容不同'}），直接回滚会覆盖那些改动，什么都没有写。确认要覆盖请带 force: true 再回滚。`,
+      `Active skill for ${role} (${target.file}) changed after v${latest.version} (${current === null ? 'file missing' : 'content modified'}). Nothing was written. Retry with force: true to overwrite those edits.`,
+      lang,
+    ));
+  }
+  // Retrying the last request after a lost reply must not toggle the skill back.
+  const noteFor = (version) => `回滚 v${version}：${reason}`;
+  if (unchanged && prior && latest.candidate_id === null && latest.note === noteFor(prior.version)) {
+    return rollbackResult(prior, latest.version, latest.previous_file, reason, lang);
+  }
+  const body = rollbackBackup(latest, target, lang);
+  const version = store.nextSkillVersion(role);
+  const previousFile = current === null ? null : path.join(candidatesDir(role), `before-rollback-v${version}.SKILL.md`);
+  try {
+    if (previousFile) replaceSkillFile(previousFile, current);
+    fs.mkdirSync(target.dir, { recursive: true });
+    replaceSkillFile(target.file, body);
+  } catch (err) {
+    throw new Error(message(
+      `回滚写 ${target.file} 失败（${err.message}），现行 skill 未替换。`,
+      `Failed to roll back ${target.file} (${err.message}). The active skill was left in place.`,
+      lang,
+    ));
+  }
+  recordReplacement({ target, body, current, previousFile, role, version, note: noteFor(latest.version) }, lang);
+  return rollbackResult(latest, version, previousFile, reason, lang);
 }

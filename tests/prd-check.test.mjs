@@ -43,7 +43,7 @@ function check({ fixture = fixtureRel, extraArgs = [], json = true, env = {}, ar
       ...(json ? ['--json'] : []),
       ...extraArgs,
     ];
-    const run = spawnSync(process.execPath, args, { cwd: repo, env: { ...process.env, FIXTURE_T1: '', ...env }, encoding: 'utf8', timeout: 120000 });
+    const run = spawnSync(process.execPath, args, { cwd: repo, env: { ...process.env, SPECIALIST_SUBAGENTS_LANG: 'en', FIXTURE_T1: '', ...env }, encoding: 'utf8', timeout: 120000 });
     return { run, report: json && run.stdout.trim().startsWith('{') ? JSON.parse(run.stdout) : null, temp };
   } catch (err) {
     cleanup(temp);
@@ -52,6 +52,17 @@ function check({ fixture = fixtureRel, extraArgs = [], json = true, env = {}, ar
 }
 
 const byId = (list, id) => list.find((item) => item.id === id);
+
+function withFixture(append, fn) {
+  const copy = tempDir('prd-check-fixture-');
+  try {
+    fs.cpSync(path.join(repo, fixtureRel), copy, { recursive: true });
+    for (const [name, source] of Object.entries(append)) {
+      fs.appendFileSync(path.join(copy, name), `\n${source}\n`);
+    }
+    fn(copy);
+  } finally { cleanup(copy); }
+}
 
 describe('prd-check', () => {
   it('[P-1] parses scenarios, covers and requirements, and ignores X-* and other sections', () => {
@@ -69,6 +80,76 @@ describe('prd-check', () => {
       assert.equal(byId(report.requirements, 'X-1'), undefined);
       assert.equal(byId(report.scenarios, 'T-1').passed, true);
     } finally { cleanup(temp); }
+  });
+
+  it('[P-1] only explicit --real scenarios opt in, even with an inherited real backend', () => {
+    // Read the driver branch only. Neither fixture opens a scenario or starts a service.
+    const driver = JSON.stringify(pathToFileURL(path.join(repo, 'tests/scenarios/driver.mjs')).href);
+    withFixture({
+      't1.scenario.mjs': `
+        import { MODE } from ${driver};
+        it('[T-1] scenario mode', () => assert.equal(MODE, process.env.EXPECTED_SCENARIO_MODE));
+      `,
+      'a.fixture-test.mjs': `
+        import assert from 'node:assert/strict';
+        import { MODE } from ${driver};
+        it('[A-1] requirements stay fake', () => assert.equal(MODE, 'fake'));
+      `,
+    }, (fixture) => {
+      const env = { PRD_SCENARIO_BACKEND: 'real', EXPECTED_SCENARIO_MODE: 'fake' };
+      const directEnv = { ...process.env, ...env, FIXTURE_T1: '' };
+      delete directEnv.NODE_TEST_CONTEXT;
+      const direct = spawnSync(process.execPath, ['--test', path.join(fixture, 't1.scenario.mjs')], {
+        cwd: repo, env: directEnv, encoding: 'utf8', timeout: 30000,
+      });
+      assert.equal(direct.status, 0, direct.stdout + direct.stderr);
+      for (const real of [false, true]) {
+        const { run, report, temp } = check({
+          fixture, extraArgs: real ? ['--real'] : [],
+          env: { ...env, EXPECTED_SCENARIO_MODE: real ? 'real' : 'fake', PRD_REAL_BACKEND: 'fixture-model' },
+        });
+        try {
+          assert.equal(run.status, 0, run.stdout + run.stderr);
+          assert.equal(report.ok, true);
+        } finally { cleanup(temp); }
+      }
+    });
+  });
+
+  it('[P-1] an untagged after hook fails the run without changing tagged results', () => {
+    withFixture({
+      'a.fixture-test.mjs': `
+        import { after, describe } from 'node:test';
+        describe('sandbox cleanup', () => {
+          it('[A-1] work passed', () => {});
+          after(() => { throw new Error('EBUSY fixture'); });
+        });
+      `,
+    }, (fixture) => {
+      const { run, report, temp } = check({ fixture });
+      try {
+        assert.equal(run.status, 1, run.stdout + run.stderr);
+        assert.equal(report.ok, false);
+        assert.equal(report.summary.implemented, 2);
+        assert.equal(report.summary.unimplemented, 0);
+        assert.match(report.runNotes.join('\n'), /sandbox cleanup|EBUSY fixture/);
+      } finally { cleanup(temp); }
+    });
+  });
+
+  it('[P-1] an abnormal scenario process exit fails the run even after tagged passes', () => {
+    withFixture({
+      't1.scenario.mjs': "process.on('exit', () => { process.exitCode = 17; });",
+    }, (fixture) => {
+      const { run, report, temp } = check({ fixture });
+      try {
+        assert.equal(run.status, 1, run.stdout + run.stderr);
+        assert.equal(report.ok, false);
+        assert.equal(report.summary.scenarioPassed, 1);
+        assert.equal(report.summary.implemented, 2);
+        assert.match(report.runNotes.join('\n'), /Scenario run: Test process exit code|场景那一轮：子进程退出码/);
+      } finally { cleanup(temp); }
+    });
   });
 
   it('[P-1] a failing scenario shows where it broke and drags down the requirements it covers', () => {

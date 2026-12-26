@@ -1,22 +1,29 @@
-// Which backend and model a seat runs on, decided per dispatch from two things:
+// Two defaults determine which backend and model a seat runs on:
 //
 //   the choice  (.data/backend-prefer.json, set by the wall's buttons): "best", or one backend
 //               first, with or without the lightning bolt (max = the heavy level);
-//   the settings (presets.json in the repository, overridden by .data/presets.json, which the
-//               settings page writes): each backend's model and reasoning effort at the standard
+//   the settings (presets.json, role preferences, then .data/presets.json from the settings
+//               page): each backend's model and reasoning effort at the standard
 //               and the heavy level, each role's own backend and level under "best", the roles
 //               that stay standard even when the bolt is on, and the order backends fall through.
 //
 // planFor() turns them into the chain cli-runner walks: the chosen backend first, then the others in
-// order, all at the same level. DeepSeek runs through pi and ends the chain wherever it stands.
+// order, all at the same level, optionally overridden for one dispatch. DeepSeek runs through pi
+// and ends the chain wherever it stands.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { geminiKeyAvailable } from './agy-env.mjs';
+import { hwikiAvailable } from './hwiki-availability.mjs';
+import { defaultLanguage, KINDS, LEVELS, rolePreferences } from './options.mjs';
+import { loadRoles } from './role-config.mjs';
+
+export { KINDS, LEVELS };
 
 export function language(env = process.env) {
-  return /^zh/i.test(env.SPECIALIST_SUBAGENTS_LANG ?? '') ? 'zh' : 'en';
+  return /^zh/i.test(env.SPECIALIST_SUBAGENTS_LANG?.trim() || defaultLanguage) ? 'zh' : 'en';
 }
 
 export function message(zh, en, lang = language()) {
@@ -25,10 +32,9 @@ export function message(zh, en, lang = language()) {
 
 // antigravity (2026-10-21) is Google's `agy`: Google AI Pro left Gemini CLI on 2026-06-18 and is served
 // only through it. It sits before deepseek, which ends every chain.
-export const KINDS = ['codex', 'grok', 'claude', 'antigravity', 'deepseek'];
 export const KIND_NAMES = { codex: 'Codex', grok: 'Grok', claude: 'Claude', antigravity: 'Antigravity', deepseek: 'DeepSeek' };
-export const LEVELS = ['standard', 'max'];
 export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const CODEX_EFFORTS = EFFORTS.filter((effort) => effort !== 'ultra');
 // C-4 (2026-10-11): each model's context window, and when each backend compacts the session by default.
 // The default is the latest the backend allows (doc/impl/compaction.md), because a compaction throws the
 // session's detail away and the service would rather keep the whole of it for as long as it can:
@@ -42,6 +48,18 @@ export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ult
 export const DEFAULT_CONTEXT_TOKENS = { codex: 272000, grok: 256000, claude: 1000000, antigravity: 1000000, deepseek: 1000000 };
 export const DEFAULT_COMPACT = { codex: 784800, claude: 1000000, deepseek: 16384, grok: 100 };
 const DEFAULT_CHOICE = { mode: 'best', max: false };
+
+export function normalizeLevel(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (LEVELS.includes(normalized)) return normalized;
+  }
+  throw new Error(message(
+    `level 只能是 standard 或 max（收到：${JSON.stringify(value)}），不传则按默认规则选择`,
+    `level must be standard or max (got ${JSON.stringify(value)}). Omit it to use the default tier.`,
+  ));
+}
 
 function dataDir(root) {
   return path.join(root, '.data');
@@ -91,12 +109,17 @@ export function writeChoice(root, choice) {
 
 // ---- the settings --------------------------------------------------------------------------------
 
-function checkLevel(value, where, lang = language()) {
+function checkLevel(value, kind, level, lang = language()) {
+  const where = `levels.${kind}.${level}`;
   const copy = (zh, en) => message(zh, en, lang);
   if (!value || typeof value !== 'object') return copy(`${where} 缺了，要写成 { model, effort }`, `${where} is required and must be { model, effort }`);
   if (typeof value.model !== 'string' || !value.model.trim()) return copy(`${where}.model 要是非空的模型名`, `${where}.model must be a nonempty model name`);
-  if (value.effort !== null && value.effort !== undefined && !EFFORTS.includes(value.effort)) {
-    return copy(`${where}.effort 只能是 null 或 ${EFFORTS.join('、')} 之一，收到的是 ${JSON.stringify(value.effort)}`, `${where}.effort must be null or one of ${EFFORTS.join(', ')}; got ${JSON.stringify(value.effort)}`);
+  if (kind === 'codex' && value.effort === 'ultra') {
+    return copy(`${where}.effort 不能使用 ultra，Codex 已禁用该推理档。`, `${where}.effort cannot be ultra. This reasoning effort is disabled for Codex.`);
+  }
+  const efforts = kind === 'codex' ? CODEX_EFFORTS : EFFORTS;
+  if (value.effort !== null && value.effort !== undefined && !efforts.includes(value.effort)) {
+    return copy(`${where}.effort 只能是 null 或 ${efforts.join('、')} 之一，收到的是 ${JSON.stringify(value.effort)}`, `${where}.effort must be null or one of ${efforts.join(', ')}; got ${JSON.stringify(value.effort)}`);
   }
   // context_tokens (C-4, L-4) is optional so a settings file from before it still checks: the model's
   // window is then the default above.
@@ -138,7 +161,7 @@ export function checkSettings(input, roles, lang = language()) {
   for (const kind of KINDS) {
     levels[kind] = {};
     for (const level of LEVELS) {
-      const problem = checkLevel(input.levels?.[kind]?.[level], `levels.${kind}.${level}`, lang);
+      const problem = checkLevel(input.levels?.[kind]?.[level], kind, level, lang);
       if (problem) return { error: problem };
       const { model, effort } = input.levels[kind][level];
       levels[kind][level] = { model: model.trim(), effort: effort ?? null, context_tokens: input.levels[kind][level].context_tokens ?? DEFAULT_CONTEXT_TOKENS[kind] };
@@ -173,13 +196,46 @@ export function withAllKinds(order) {
 }
 
 export function loadSettings(root, roles) {
-  const base = checkSettings(readJson(path.join(root, 'presets.json')), roles);
+  const names = Array.isArray(roles) ? roles : Object.keys(roles);
+  const base = checkSettings(readJson(path.join(root, 'presets.json')), names);
   if (base.error) throw new Error(message(`presets.json 有问题：${base.error}`, `Invalid presets.json: ${base.error}`));
+  // Name-only callers can also use a standalone presets file without roles.json.
+  const specs = Array.isArray(roles)
+    ? (fs.existsSync(path.join(root, 'roles.json')) ? loadRoles(root) : {})
+    : roles;
+  const preferences = rolePreferences(root);
+  for (const id of names) {
+    const pref = preferences[id];
+    const allowed = specs[id]?.backends ?? pref?.backends;
+    const current = base.value.best[id];
+    if (!current && !pref?.preferredBackend && !pref?.preferredLevel && !allowed?.length) continue;
+    const kind = pref?.preferredBackend ?? current?.kind ?? allowed?.[0] ?? base.value.order[0];
+    base.value.best[id] = {
+      kind: allowed?.length && !allowed.includes(kind) ? allowed[0] : kind,
+      level: pref?.preferredLevel ?? current?.level ?? 'standard',
+    };
+  }
   const saved = readJson(settingsFile(root));
   if (!saved) return base.value;
   if (saved.order) saved.order = withAllKinds(saved.order);
-  const merged = checkSettings({ ...base.value, ...saved, levels: { ...base.value.levels, ...(saved.levels ?? {}) } }, roles);
-  return merged.value ?? base.value;
+  // Repair only the obsolete effort in memory before validating the saved settings.
+  for (const level of LEVELS) {
+    const slot = saved.levels?.codex?.[level];
+    if (slot?.effort === 'ultra') slot.effort = base.value.levels.codex[level].effort;
+  }
+  const merged = checkSettings({ ...base.value, ...saved, levels: { ...base.value.levels, ...(saved.levels ?? {}) } }, names);
+  if (merged.error) return base.value;
+  // A valid saved backend can become unavailable to one role after its list narrows.
+  // Keep that role's saved tier and the other roles' choices.
+  for (const [id, entry] of Object.entries(merged.value.best)) {
+    const pref = preferences[id];
+    const allowed = specs[id]?.backends ?? pref?.backends;
+    if (allowed?.length && !allowed.includes(entry.kind)) {
+      entry.kind = allowed.includes(pref?.preferredBackend) ? pref.preferredBackend : allowed[0];
+    }
+  }
+  merged.value.best = { ...base.value.best, ...merged.value.best };
+  return merged.value;
 }
 
 export function saveSettings(root, settings) {
@@ -489,7 +545,7 @@ function expireSavedQuota(quota, nowSec) {
   };
 }
 
-export function readBackendHealth(root, { sessionsDir = null, nowMs = Date.now() } = {}) {
+export function readBackendHealth(root, { sessionsDir = null, nowMs = Date.now(), hasGeminiKey = geminiKeyAvailable } = {}) {
   const saved = readJson(healthFile(root));
   const map = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   let db = null;
@@ -522,6 +578,12 @@ export function readBackendHealth(root, { sessionsDir = null, nowMs = Date.now()
         ...(expiredQuota ? { quota: expiredQuota } : {}),
       };
     }
+  }
+  // Allow a retry only. The next real dispatch updates the stored health record.
+  const agy = out.antigravity;
+  if (agy?.ok === false && /GEMINI_API_KEY environment variable is not set/i.test(agy.reason)
+      && hasGeminiKey()) {
+    out.antigravity = { ok: true, retryPending: true, at: agy.at };
   }
   const liveCodex = readLatestCodexQuota({ sessionsDir, nowSec });
   if (liveCodex) {
@@ -566,15 +628,29 @@ export function codexQuotaText(quota, nowMs = null, lang = language()) {
   return parts.join(message('，', ', ', lang));
 }
 
-// network: the role's work needs the internet. Codex's default sandbox has no outbound network
-// (cli-runner.mjs, 2026-09-23), so Codex is left out of such a role's chain on all platforms and
-// the label says why.
+// Codex supports native web search. When hwiki is installed, web_researcher
+// also needs to write an ai-note outside the workspace. Neither read-only
+// Codex nor workspace-limited Grok can guarantee that write.
 // backends (R-6, 2026-10-21): a role that may run only on some backends (roles.json `backends`, in
 // the role's own order) walks that list instead of the settings' order, never reaches a backend
 // outside it, and ends wherever the list ends. A wall button for a backend outside it is said to be
 // skipped, and the role starts from its own list.
-export function planFor(role, settings, choice, { network = false, backends = null, health = null, nowMs = Date.now() } = {}) {
-  const allowed = Array.isArray(backends) && backends.length ? backends.filter((kind) => KINDS.includes(kind)) : null;
+export function planFor(role, settings, choice, {
+  backends = null, health = null, nowMs = Date.now(), level: requestedLevel = null, env = process.env,
+} = {}) {
+  const overrideLevel = normalizeLevel(requestedLevel);
+  const needsHwiki = role === 'web_researcher' && hwikiAvailable(env);
+  let allowed = Array.isArray(backends) && (backends.length || needsHwiki)
+    ? backends.filter((kind) => KINDS.includes(kind)) : null;
+  if (needsHwiki) {
+    allowed = (allowed ?? settings.order).filter((kind) => kind !== 'codex' && kind !== 'grok');
+    if (!allowed.length) {
+      return { chain: [], notes: [message(
+        'web_researcher 需要写回 Hwiki 笔记，但该岗位允许的后端都无法保证写回。请调整该岗位的后端名单。',
+        'web_researcher needs to write notes to Hwiki. No allowed backend can guarantee this write. Review the backend list for this role.',
+      )] };
+    }
+  }
   const order = allowed ?? settings.order;
   const own = settings.best[role] ?? { kind: order[0], level: 'standard' };
   let first;
@@ -586,7 +662,7 @@ export function planFor(role, settings, choice, { network = false, backends = nu
     label = message('按钮选了 最佳默认', 'Selected Best default');
   } else {
     first = choice.mode;
-    const stays = choice.max && settings.stay_standard.includes(role);
+    const stays = !overrideLevel && choice.max && settings.stay_standard.includes(role);
     level = choice.max && !stays ? 'max' : 'standard';
     label = message(`按钮选了 ${KIND_NAMES[first]}${choice.max ? ' 大消耗' : ''}${stays ? '（这个岗位大消耗时也用标准档）' : ''}`, `Selected ${KIND_NAMES[first]}${choice.max ? ' heavy' : ''}${stays ? ' (this role also uses standard for lightning)' : ''}`);
   }
@@ -594,13 +670,17 @@ export function planFor(role, settings, choice, { network = false, backends = nu
     label += message(`；这个岗位只用 ${allowed.map((kind) => KIND_NAMES[kind]).join('、')}，不用 ${KIND_NAMES[first]}，从 ${KIND_NAMES[order[0]]} 开始`, `; this role uses only ${allowed.map((kind) => KIND_NAMES[kind]).join(', ')}, excluding ${KIND_NAMES[first]}; starting with ${KIND_NAMES[order[0]]}`);
     first = order[0];
   }
+  if (overrideLevel) {
+    level = overrideLevel;
+    label += message(`；本单按要求用${level === 'max' ? '大消耗档（max）' : '标准档（standard）'}`, `. Using ${level} for this dispatch only`);
+  }
   const notes = [label];
+  if (needsHwiki) notes.push(message(
+    '联网研究需要写回 Hwiki 笔记，已排除 Codex 和 Grok。',
+    'Web research requires writing notes to Hwiki, so Codex and Grok are excluded.',
+  ));
   const rawKinds = [];
   for (const kind of [first, ...order.filter((k) => k !== first)]) {
-    if (network && kind === 'codex') {
-      notes.push(message('codex 的沙箱里没有网络，这个岗位要联网，跳过 codex', 'Codex sandbox has no network; skipping Codex for this network role'));
-      continue;
-    }
     rawKinds.push(kind);
     if (kind === 'deepseek') break;
   }
@@ -686,7 +766,10 @@ export function summarizeBackendHealth(settings, choice, health, nowMs = Date.no
       cooling.push(copy(`${KIND_NAMES[kind]} 冷却中（${reason}，约 ${mins} 分钟后重试）`, `${KIND_NAMES[kind]} cooling down (${reason}; retry in about ${mins} minutes)`));
     } else if (kind === 'codex' && codexQ && (codexQ.fiveHour >= 100 || codexQ.weekly >= 100)) {
       cooling.push(copy('Codex 额度已满', 'Codex quota exhausted'));
-    } else healthy.push(KIND_NAMES[kind]);
+    } else {
+      const pending = copy('（已检测到 Key，待下次派单验证）', ' (key detected, pending verification on the next dispatch)');
+      healthy.push(KIND_NAMES[kind] + (st?.retryPending ? pending : ''));
+    }
   }
   if (cooling.length) parts.push(cooling.join(copy('；', '; ')));
   parts.push(copy(`可用后端：${healthy.join('、') || '无'}；各岗位实际首发见每项的 route.primary。`, `Available backends: ${healthy.join(', ') || 'none'}; see route.primary for each role.`));

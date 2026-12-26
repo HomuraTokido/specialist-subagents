@@ -41,7 +41,7 @@ Use the matching specialist; do not invent roles. The service dispatches `refine
 
 ## After dispatch
 
-- Do not watch the worker. With host completion notifications, continue other work or end the turn, then read `task_result` when notified; no extra wait is needed. Otherwise use background CLI `wait` or `task_wait`. Claude Code can run the `next` wait command through background Bash (`run_in_background`); its exit wakes the host. Use task_wait only without background commands. Never poll seat_show, seat_list, or task_result to wait.
+- Follow `seat_start.next`. On Codex, retrieve `task_result` by run when notified. On Antigravity use the background CLI wait. Other hosts may use `task_wait` only when listed and no background wait is available. Never poll for completion.
 - One owner per job. Do not investigate the same facts in parallel or reread the whole cited batch for reassurance. Return gaps to the same role in the same cwd (same domain for web_researcher), continuing its session.
 - Use `seat_start seat` to name an expert. Use `seat_rename` for names that describe expertise; choose by name in seat_list.
 - Stop a run through `seat_close`. The service stops runs exceeding their role timeout (60 minutes by default).

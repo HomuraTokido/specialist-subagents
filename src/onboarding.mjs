@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { resolveRuntime } from './role-contract.mjs';
 import { resolveAgyBinary } from './cli-runner.mjs';
+import { grokBinary } from './grok-binary.mjs';
 import { language, message } from './presets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -12,7 +13,6 @@ const SUBSCRIPTION_COMMANDS = ['codex', 'claude', 'agy', 'grok'];
 const OVERRIDE_ENV = {
   codex: 'SPECIALIST_CODEX_JS',
   claude: 'SPECIALIST_CLAUDE_BIN',
-  grok: 'SPECIALIST_GROK_BIN',
 };
 
 function executableExists(command, env) {
@@ -25,6 +25,7 @@ function executableExists(command, env) {
 
 function subscriptionExists(command, env) {
   if (command === 'agy') return Boolean(resolveAgyBinary({ env }));
+  if (command === 'grok') return Boolean(grokBinary(env));
   const pinned = OVERRIDE_ENV[command] ? env[OVERRIDE_ENV[command]]?.trim() : '';
   if (pinned) return fs.existsSync(pinned);
   return executableExists(command, env);
@@ -66,7 +67,8 @@ export async function ensureOnboarding({
   const detected = detectEnvironment({ env, runtimePath, commandExists });
   const hasSubscription = detected.subscriptionClis.length > 0;
   const available = hasSubscription || (detected.piInstalled && detected.deepseekKey);
-  const noBackend = copy('未检测到可用执行后端：请安装并登录 Codex / Claude Code / Antigravity / Grok，或安装 pi 并配置 DEEPSEEK_API_KEY。', 'No usable backend detected: install and sign in to Codex / Claude Code / Antigravity / Grok, or install pi and configure DEEPSEEK_API_KEY.');
+  const pathHint = copy('如已显式指定 CLI 路径，请检查覆盖设置（如 SPECIALIST_GROK_BIN）。', ' If you set an explicit CLI path, check the override (such as SPECIALIST_GROK_BIN).');
+  const noBackend = copy('未检测到可用执行后端：请安装并登录 Codex / Claude Code / Antigravity / Grok，或安装 pi 并配置 DEEPSEEK_API_KEY。', 'No usable backend detected: install and sign in to Codex / Claude Code / Antigravity / Grok, or install pi and configure DEEPSEEK_API_KEY.') + pathHint;
   if (!interactive) {
     if (!available) log(noBackend);
     return { ok: mode === 'start' || available };
@@ -102,7 +104,7 @@ export async function ensureOnboarding({
       log(copy('pi 安装失败，继续使用本机已有订阅 CLI。', 'pi installation failed; continuing with installed subscription CLIs.'));
       return { ok: true };
     }
-    log(copy('当前网络不可用且本机未检测到任何已安装的订阅 CLI（Codex / Claude Code / Antigravity / Grok），无法完成开箱激活', 'Installation failed and no subscription CLI was detected (Codex / Claude Code / Antigravity / Grok); onboarding could not finish.'));
+    log(copy('当前网络不可用且本机未检测到任何已安装的订阅 CLI（Codex / Claude Code / Antigravity / Grok），无法完成开箱激活。', 'Installation failed and no subscription CLI was detected (Codex / Claude Code / Antigravity / Grok); onboarding could not finish.') + pathHint);
     return { ok: false };
   }
   if (mode === 'demo' && !hasSubscription && !detected.deepseekKey) {

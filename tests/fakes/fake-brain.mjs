@@ -156,7 +156,7 @@ async function sleepMs(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function respond({ backend, system = '', history = [], prompt, cwd }) {
+export async function respond({ backend, nativeSearch = false, system = '', history = [], prompt, cwd }) {
   const tools = [];
   const answer = [];
   // The full text of every tool result, in order: what the session keeps of this call's tools.
@@ -239,7 +239,9 @@ export async function respond({ backend, system = '', history = [], prompt, cwd 
         }
         if (found) answer.push(reply(key, found));
         else {
-          tools.push({ tool: 'bash', arg: `node tools/web-search.mjs "${key}"`, isError: false, output: '' });
+          tools.push(nativeSearch
+            ? { tool: 'web_search', arg: key, isError: false, output: '' }
+            : { tool: 'bash', arg: `node tools/web-search.mjs "${key}"`, isError: false, output: '' });
           let world = {};
           try {
             world = JSON.parse(fs.readFileSync(process.env.FAKE_WORLD, 'utf8'));

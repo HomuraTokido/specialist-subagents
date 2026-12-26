@@ -5,8 +5,8 @@
 // asserts on outcomes only (what the expert answered, which tools it used, who is listed), never on
 // how the service got there, so the same file keeps working when the feature behind it is built.
 //
-// PRD_SCENARIO_BACKEND=fake (the default) runs on the fakes in tests/fakes: a Codex stand-in and a pi
-// stand-in whose "model" (fake-brain.mjs) knows only what is in its context. =real uses the real CLIs
+// By default tests/fakes supplies a Codex stand-in and a pi stand-in whose "model" (fake-brain.mjs)
+// knows only what is in its context. Explicit prd-check --real scenarios use the real CLIs
 // and a cheap real model; there is no brain log then, so the tools a run used are read off the run's
 // own output lines (`· …`).
 //
@@ -21,10 +21,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { startMcp } from '../lib/mcp.mjs';
 import { FAKE_CODEX_BRAIN, FAKE_PI_CLI, REPO, sleep, startService, tempDir } from '../lib/sandbox.mjs';
 
-export const MODE = process.env.PRD_SCENARIO_BACKEND === 'real' ? 'real' : 'fake';
+// An inherited environment alone must never opt ordinary node --test workers into real calls.
+export const MODE = process.env.PRD_SCENARIO_BACKEND === 'real' && process.execArgv.includes('--conditions=prd-real-scenarios')
+  ? 'real' : 'fake';
 
 const FAKE_REFINER = path.join(REPO, 'tests', 'fakes', 'fake-refiner.mjs');
-const WEB_CALL = /web-search|tvly|hwiki/i;
+const WEB_CALL = /web[-_]search|tvly|hwiki/i;
 
 const rm = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 const oneLine = (text, max = 300) => String(text).replace(/\s+/g, ' ').trim().slice(0, max);
@@ -78,8 +80,9 @@ export async function openScenario({ prepare = null, env = {}, hskills = false, 
   let service = null;
   let hskillsDir = null;
   const closeAll = async () => {
+    const errors = [];
     while (clients.length) {
-      try { clients.pop().close(); } catch { /* already gone */ }
+      try { await clients.pop().close(); } catch (err) { errors.push(err); }
     }
     // The fake brain's `慢` leaves a real process and a child under it. A scenario that failed halfway
     // (a cancel that does not exist yet) must not leave them running on the machine.
@@ -95,12 +98,16 @@ export async function openScenario({ prepare = null, env = {}, hskills = false, 
     if (service) {
       const stopping = service;
       service = null;
-      await stopping.stop().catch(() => {});
+      try { await stopping.stop(); } catch (err) { errors.push(err); }
     }
     for (const pid of slow) {
       try { if (Number.isInteger(pid)) process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
     }
-    while (dirs.length) rm(dirs.pop());
+    while (dirs.length) {
+      try { rm(dirs.pop()); } catch (err) { errors.push(err); }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, errors.map((err) => err.message).join('; '));
   };
 
   try {
@@ -336,7 +343,7 @@ export async function openScenario({ prepare = null, env = {}, hskills = false, 
         if (typeof entry === 'string') {
           if (WEB_CALL.test(entry)) found.push(entry);
         } else {
-          for (const tool of entry.tools ?? []) if (WEB_CALL.test(String(tool.arg ?? ''))) found.push(tool);
+          for (const tool of entry.tools ?? []) if (tool.tool === 'web_search' || WEB_CALL.test(String(tool.arg ?? ''))) found.push(tool);
         }
       }
       return found;

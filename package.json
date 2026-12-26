@@ -19,6 +19,7 @@
     "status": "node ./bin/specialist-subagents.mjs status",
     "mcp": "node ./bin/specialist-subagents.mjs mcp",
     "demo": "node ./bin/demo.mjs",
+    "check:shared": "node --test tests/shared-upstream.test.mjs",
     "test": "node src/role-contract.mjs && node --test \"tests/scenarios/*.scenario.mjs\" && node --test --test-concurrency=4 \"tests/**/*.test.mjs\""
   },
   "engines": {

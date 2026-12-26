@@ -20,6 +20,10 @@ test('[T-1] Asking the same question twice reuses the expert', { timeout: 180000
       assert.match(answer, VALUE, `回答里没有查到的值：${brief(answer)}`);
       const web = await sc.webOf(reply);
       assert.ok(web.length > 0, '第一次没有联网，后面"第二次不联网"就什么也证明不了');
+      if (MODE === 'fake' && sc.brainOf(reply)[0]?.backend === 'codex') {
+        assert.equal(web[0].tool, 'web_search');
+        assert.ok((await sc.toolLines(reply.seat, reply.run)).some(line => line.trim() === '· web_search'));
+      }
       return reply;
     });
 

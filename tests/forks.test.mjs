@@ -472,12 +472,18 @@ describe('a daemon starting over a seat that is still running', () => {
         const runDir = path.join(root, '.data', 'run', seat);
         fs.mkdirSync(runDir, { recursive: true });
         const out = fs.openSync(path.join(runDir, 'stdout.log'), 'a');
-        const orphan = spawn(process.execPath, [FAKE_SLEEPER, '--pi', 'x', '-p', 'finish-after:3000:- 接管后的清单'], {
-          cwd,
-          env: { ...process.env, SPECIALIST_SEAT_RESULT: path.join(runDir, 'result.json'), SPECIALIST_SEAT_SESSION_DIR: scratch },
-          stdio: ['ignore', out, out],
-          windowsHide: true,
-        });
+        let orphan;
+        try {
+          orphan = spawn(process.execPath, [FAKE_SLEEPER, '--pi', 'x', '-p', 'finish-after:3000:- 接管后的清单'], {
+            cwd,
+            env: { ...process.env, SPECIALIST_SEAT_RESULT: path.join(runDir, 'result.json'), SPECIALIST_SEAT_SESSION_DIR: scratch },
+            stdio: ['ignore', out, out],
+            windowsHide: true,
+          });
+        } finally {
+          // spawn duplicates the handle. The parent must release its own copy on Windows.
+          fs.closeSync(out);
+        }
         env.store.bindSeat({ seat, handle: 'pid', pid: orphan.pid });
       },
     });

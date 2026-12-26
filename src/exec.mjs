@@ -14,9 +14,9 @@ import { fileURLToPath } from 'node:url';
 import * as store from './store.mjs';
 import { callerLabel, resolveRuntime, timeoutMinutes } from './role-contract.mjs';
 import { expectedRule } from './expected-traces.mjs';
-import { killTree, pidAlive } from './proc.mjs';
+import { killTree, pidAlive, runtimeIdentity, workerStart } from './proc.mjs';
 import { contractChanged, contractEventText, contractNoticeText, runContract } from './run-contract.mjs';
-import { message } from './presets.mjs';
+import { KINDS, message } from './presets.mjs';
 import { runSkill, skillEventText, skillNoticeText, skillSegmentText } from './skill-loop.mjs';
 import { sessionKind } from './session-kind.mjs';
 import { sessionPressure } from './session-pressure.mjs';
@@ -983,6 +983,21 @@ const live = new Map();
 // A run this process does not supervise (another daemon's) is still killed by its pid. If the tree
 // cannot be killed the seat is left as it was and the error says so: a seat marked cancelled with its
 // process still running is the lie this replaces (2026-09-30 review).
+// A child handle belongs to this daemon. After a restart the numeric
+// PID alone is insufficient authority to signal a process.
+async function stopWorker(seat, pid, run) {
+  if (run?.child) {
+    if (run.child.exitCode !== null || run.child.signalCode !== null) {
+      return { ok: true, alreadyGone: true, detail: '' };
+    }
+  } else {
+    const identity = await runtimeIdentity(pid, run?.window ?? store.workerWindow(seat, pid));
+    if (identity === 'gone') return { ok: true, alreadyGone: true, detail: '' };
+    if (identity !== 'same') return { ok: false, detail: message('无法核实进程启动时间', 'Cannot verify process start time') };
+  }
+  return killTree(pid);
+}
+
 async function cancelRun({ seat, reason = null, mode }) {
   const found = store.showSeat(seat, { tail: 0 });
   if (!found) throw new Error(`unknown seat: ${seat}`);
@@ -995,6 +1010,13 @@ async function cancelRun({ seat, reason = null, mode }) {
     // A run of this daemon that has no pid yet is still preparing (asking git about the directory):
     // flag it so it does not go on to start a runtime for a seat being cancelled.
     if (run) {
+      if (!run.cancelled) {
+        const opener = mode === 'task' ? 'task_cancel' : 'seat_close';
+        store.recordEvent({ seat, kind: 'cancelled', body: message(
+          `座位在启动进程之前就被 ${opener} 取消。${why}`,
+          `Cancelled by ${opener} before runtime launched; skipped launch. ${why}`,
+        ).trim() });
+      }
       run.cancelled = { reason: reason ?? null, at: new Date().toISOString() };
       run.cancelMode = mode;
     }
@@ -1007,7 +1029,7 @@ async function cancelRun({ seat, reason = null, mode }) {
     run.cancelMode = mode;
   }
   const pending = (async () => {
-    const result = await killTree(pid);
+    const result = await stopWorker(seat, pid, run);
     if (!result.ok) {
       if (run) {
         run.cancelled = prevCancelled;
@@ -1079,11 +1101,15 @@ function describeAdoption(seat) {
     info = null;
   }
   const task = store.latestTask(seat);
+  // Do not reuse the previous run's row ID or routing when a seat is reused.
+  if (info?.runKey && task && info.runKey !== `${seat}#${task.seq}`) info = null;
   const scratch = (dir) => (process.platform === 'win32' ? path.resolve(dir).toLowerCase() : path.resolve(dir));
   const named = typeof info?.named === 'boolean' ? info.named : Boolean(row.cwd) && scratch(row.cwd) !== scratch(NOWHERE_DIR);
   return {
     pid: row.pid,
     writingHandoff: info?.writingHandoff === true,
+    plan: Array.isArray(info?.plan?.chain) && info.plan.chain.length ? info.plan : null,
+    stopped: store.stoppedRunState(seat, task?.seq),
     opened: { seat, role: row.role, instance: row.instance, name: row.name, spec, reused: false, previous: null, fork: row.fork === true, fresh: info?.fresh === true, expert: row.fork === true ? row.parent : null },
     workDir: { dir: row.cwd ?? NOWHERE_DIR, named },
     seenNow: info?.seenNow ?? null,
@@ -1108,7 +1134,7 @@ function describeAdoption(seat) {
 // With `adopt: { seat }` no runtime is spawned: the seat's runtime was started by an earlier daemon
 // and is still alive (or has just exited unseen). This run then watches its pid and, when it is gone,
 // does the same post-processing a normal exit gets, from the result file the runner left.
-export function runPost({ role, task, writingHandoff = false, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: namedSeat = null, fork = null, plan = null, runner = null, onOpen = null, adopt = null } = {}) {
+export function runPost({ role, task, writingHandoff = false, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: namedSeat = null, fork = null, level = null, plan = null, runner = null, onOpen = null, adopt = null } = {}) {
   let opened;
   let workDir;
   let adopted = null;
@@ -1119,6 +1145,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
     if (adopt) {
       adopted = describeAdoption(adopt.seat);
       writingHandoff = adopted.writingHandoff;
+      plan = adopted.plan;
       opened = adopted.opened;
       workDir = adopted.workDir;
       role = opened.role;
@@ -1227,6 +1254,14 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
     // leaves it alone (a runtime that has exited while settle() still waits for the commit lock is not
     // "interrupted"), and seat_close / the timeout reach the run through `live`.
     const run = { pid: adopted ? adopted.pid : null, cancelled: null, cancelMode: null, timedOut: null, timeoutPending: null, cancelPending: null };
+    // A successful checkpoint may predate a stop. The ledger wins.
+    if (adopted?.stopped === 'cancelled') {
+      run.cancelled = { reason: null };
+      run.cancelMode = 'task';
+    } else if (adopted?.stopped === 'timeout') {
+      run.timedOut = 'timeout';
+    }
+    if (adopted) run.window = store.workerWindow(seat, run.pid);
     live.set(seat, run);
     store.superviseSeat(seat);
 
@@ -1315,18 +1350,17 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
     const failRun = (err) => {
       const detail = err?.message ?? String(err);
       recordQuietly(seat, 'error', message(`座位的启动或收尾出了异常：${detail}`, `Seat failed during startup or teardown: ${detail}`));
-      try {
-        store.setSeatState({ seat, state: 'failed' });
-      } catch {
-        // ledger trouble must not lose the result
-      }
       settled = true;
       try {
         cleanup();
       } catch {
         // scratch files only
       }
-      endRun('failed', null, null);
+      try {
+        endRun('failed', null, run.cancelled ? 'cancelled' : run.timedOut ? 'timeout' : null);
+      } catch (ledgerError) {
+        recordQuietly(seat, 'error', `Could not persist task completion: ${ledgerError.message}`);
+      }
       finish({ seat, state: 'failed', exitCode: null, followUp: null, stdout: stdoutCapture.value(), stderr: `${detail}\n` });
     };
 
@@ -1335,10 +1369,11 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
     // session and the report it left. A fork then hands its session to the expert when the expert is
     // not at work (whoever ends last leaves the session the next run continues; the expert's own run
     // overwrites it the same way when it ends later) and is closed: it was one run long.
-    const endRun = (state, report, killedWhy) => {
+    const endRun = (state, report, killedWhy, exitCode) => {
       if (runRowDone) return;
-      runRowDone = true;
-      try {
+      // Releasing the seat before ending its run leaves a permanently open
+      // ledger row if the daemon exits between the two writes.
+      store.inTransaction(() => {
         const left = report?.sessionFile ?? sessionFile ?? null;
         if (runId !== null) {
           const reported = typeof report?.load === 'string' && report.load ? report.load : undefined;
@@ -1347,7 +1382,16 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             recordQuietly(seat, 'load', message(`装载方式（以运行结果为准）：${loadWord(reported)}`, `Load mode (from runner): ${loadWord(reported)}`));
           }
         }
-        if (opened.fork) {
+        if (state === 'interrupted' && !killedWhy) {
+          store.recordEvent({ seat, kind: 'interrupted',
+            body: message('接管时进程已结束且没有结果文件', 'Adopted worker disappeared without a result') });
+        } else if (exitCode !== undefined) {
+          store.recordEvent({ seat, kind: 'exit', body: exitCode === null ? 'null' : String(exitCode) });
+        }
+        if (!opened.fork) {
+          const seatState = run.cancelMode === 'close' ? 'closed' : run.cancelMode === 'task' ? 'done' : state;
+          store.setSeatState({ seat, state: seatState });
+        } else {
           const expert = store.seatById(expertId);
           if (!freshFork && expert && report?.sessionFile && !killedWhy && state === 'done' && expert.state !== 'closed' && expert.state !== 'running' && expert.state !== 'open') {
             store.setSeatProfile({ seat: expertId, sessionFile: report.sessionFile, skillHash: skillHash ?? 'none', contractVersion: contractVersion ?? null, contractHash: contractHash ?? null });
@@ -1374,9 +1418,8 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             });
           }
         }
-      } catch {
-        // ledger trouble must not lose the result
-      }
+      }, { required: true });
+      runRowDone = true;
     };
 
     const settle = async (state, exitCode, extraStderr = '') => {
@@ -1398,6 +1441,23 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
         report = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
       } catch {
         report = null;
+      }
+      // The worker can switch backends after IPC disconnects. Resolve its
+      // final index against the frozen plan, never a newly computed route.
+      const previousUsage = [];
+      if (plan) {
+        try {
+          const attempt = JSON.parse(fs.readFileSync(`${resultFile}.attempt`, 'utf8'));
+          const step = Number.isSafeInteger(attempt.index) && plan.chain[attempt.index];
+          if (step && KINDS.includes(step.kind) && typeof step.model === 'string') attempted = step;
+          for (const item of attempt.previous ?? []) {
+            const source = Number.isSafeInteger(item?.index) && plan.chain[item.index];
+            if (source?.kind !== 'codex' || !item.tokens) continue;
+            previousUsage.push({ tokens: item.tokens, model: `openai-codex/${source.model}` });
+          }
+        } catch {
+          // Older workers only announced attempts over IPC.
+        }
       }
       // Reject a backend that silently started a different session. Keep
       // the seat's previous session and leave the hand-off eligible to retry.
@@ -1479,6 +1539,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           }
         }
       }
+      for (const entry of previousUsage) recordQuietly(seat, 'fallback_usage', usageLine(entry));
       recordDifficulties(seat, runKey, role, workDir.dir, state, report, {
         cancelled: cancelled(),
         failedDetail: run.timedOut !== null && !cancelled() ? message(`运行超时被终止：${run.timedOut}`, `Terminated on timeout: ${run.timedOut}`) : null,
@@ -1521,17 +1582,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           // ledger trouble must not lose the result
         }
       }
-      try {
-        store.recordEvent({ seat, kind: 'exit', body: exitCode === null ? 'null' : String(exitCode) });
-        // setSeatState leaves a closed seat closed, so a close-cancelled run cannot come back as
-        // done/failed. A task_cancel, by contrast, leaves the expert living and idle: it goes back to
-        // 'done' (available for the next task) rather than to 'closed'.
-        const seatState = run.cancelMode === 'close' ? 'closed' : run.cancelMode === 'task' ? 'done' : state;
-        store.setSeatState({ seat, state: seatState });
-      } catch {
-        // ledger trouble must not lose the result
-      }
-      endRun(state, report, cancelled() ? 'cancelled' : run.timedOut !== null ? 'timeout' : null);
+      endRun(state, report, cancelled() ? 'cancelled' : run.timedOut !== null ? 'timeout' : null, exitCode);
       finish({
         seat,
         state: run.cancelMode === 'close' ? 'closed' : run.cancelMode === 'task' ? 'done' : state,
@@ -1559,7 +1610,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
       const prevTimedOut = run.timedOut;
       run.timedOut = message(`跑了 ${ranWords}，上限 ${durationWords(limitMs)}`, `ran ${ranWords}, limit ${durationWords(limitMs)}`);
       run.timeoutPending = (async () => {
-        const killedTree = await killTree(run.pid);
+        const killedTree = await stopWorker(seat, run.pid, run);
         if (!killedTree.ok) {
           run.timedOut = prevTimedOut;
           if (settled || finished) return;
@@ -1594,6 +1645,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           fs.mkdirSync(seatDir, { recursive: true });
           // A result file left by an earlier run that never settled must not pass for this run's report.
           fs.rmSync(resultFile, { force: true });
+          fs.rmSync(`${resultFile}.attempt`, { force: true });
 
           // Which session this run lives in. A returning expert continues the one it has, told what moved in
           // the directory since, however much that is (C-2, 2026-10-11: the old "moved too far, start over"
@@ -1639,6 +1691,11 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
                 `Fork: started fresh session with ${expertId}'s records attached (backend session cannot be shared concurrently)${where}`,
               ));
             }
+          } else if ((opened.reused || opened.fork) && previous?.session_file) {
+            recordQuietly(seat, 'session', message(
+              '原会话文件已不可用，无法直接续接。新会话将使用现有专长说明、任务报告或交接记录（如有）。',
+              'Previous session file unavailable. Starting a new session with any saved expertise, reports or hand-offs.',
+            ));
           } else if (workDir.named) {
             recordQuietly(seat, 'session', opened.fork
               ? message(
@@ -1710,6 +1767,12 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             recordQuietly(seat, 'skill', skillEventText(skill, { resumedHash }));
           } else {
             skillHash = 'none';
+            if (sessionFile && previous?.skill_hash && previous.skill_hash !== 'none') {
+              notices.push(message(
+                '（服务消息）这个岗位已停用 skill。这段会话开头给你的那份 skill 不再适用，只按岗位合同干活。',
+                'The role skill has been disabled. Disregard the earlier skill in this session and follow the role contract.',
+              ));
+            }
             recordQuietly(seat, 'skill', message(
               `这一单没有带 skill（记为 none）：${role} 在 roles.json 里的启动参数没有 {skill} 占位符。`,
               `No skill attached for this run (none): ${role}'s spawn args in roles.json have no {skill} placeholder.`,
@@ -1724,7 +1787,16 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           // run first saw it, the run's name, and the skill and contract it was started with. Best
           // effort; adoption copes without the file.
           try {
-            fs.writeFileSync(path.join(seatDir, 'run.json'), `${JSON.stringify({ runKey, runId, writingHandoff, named: workDir.named, seenNow, startedAt: new Date(startedMs).toISOString(), skillHash, contractVersion, contractHash, fresh: freshFork })}\n`);
+            // Keep only the routing fields needed for hand-off recovery.
+            const routing = plan && {
+              chain: plan.chain.map(({ kind, level, model, effort, context_tokens }) =>
+                ({ kind, level, model, effort, context_tokens })),
+              resumeFile: plan.resumeFile,
+            };
+            fs.writeFileSync(path.join(seatDir, 'run.json'), `${JSON.stringify({
+              runKey, runId, writingHandoff, named: workDir.named, seenNow, startedAt: new Date(startedMs).toISOString(),
+              skillHash, contractVersion, contractHash, fresh: freshFork, plan: routing,
+            })}\n`);
           } catch {
             // adoption falls back to the ledger
           }
@@ -1735,13 +1807,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
         // seat_close can arrive while git was being asked about the directory: the seat has no pid
         // yet, so closeSeatNow could only mark the run cancelled. Do not start a runtime for a seat
         // that has been closed.
-        if (run.cancelled !== null) {
-          const opener = run.cancelMode === 'task' ? 'task_cancel' : 'seat_close';
-          const why = run.cancelled.reason ? message(`原因：${run.cancelled.reason}。`, `Reason: ${run.cancelled.reason}.`) : '';
-          recordQuietly(seat, 'cancelled', message(
-            `座位在运行时启动之前就被 ${opener} 取消，没有启动它。${why}`,
-            `Cancelled by ${opener} before runtime launched; skipped launch. ${why}`,
-          ).trim());
+        if (!adopted && run.cancelled !== null) {
           settleSafely('failed', null);
           return;
         }
@@ -1773,10 +1839,23 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             `daemon 重启后接管了这个座位（pid ${run.pid}）：等它的进程结束，再按它留下的结果文件做收尾（结果、专长、未完成清单、用量、提交）。`,
             `Adopted seat after daemon restart (pid ${run.pid}); waiting for process exit to settle outputs, expertise, backlog, usage, and commits.`,
           ));
-          armTimeout(timeoutMinutes(spec) * 60000 - (Date.now() - startedMs));
-          const check = () => {
-            if (pidAlive(run.pid)) return;
+          if (!adopted.stopped) armTimeout(timeoutMinutes(spec) * 60000 - (Date.now() - startedMs));
+          let checking = false;
+          const check = async () => {
+            if (checking || settled) return;
+            if (pidAlive(run.pid)) {
+              checking = true;
+              const identity = await runtimeIdentity(run.pid, run.window);
+              checking = false;
+              if (settled || identity !== 'gone') return;
+            }
             clearInterval(adoptPoll);
+            clearTimeout(timeoutTimer);
+            // The PID check for an overlapping timeout may itself have
+            // discovered that the worker finished before it could be stopped.
+            if (run.cancelPending) await run.cancelPending;
+            if (run.timeoutPending) await run.timeoutPending;
+            if (settled) return;
             // The exit code died with the previous daemon. The result file says how far the run got:
             // a report without an error means the runner finished (exit 0 inferred), an error means it
             // failed, and no report at all means the runtime was killed before it wrote one.
@@ -1786,7 +1865,9 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             } catch {
               report = null;
             }
-            if (report && !report.error) {
+            if (run.cancelled !== null || run.timedOut !== null) {
+              settleSafely('failed', null);
+            } else if (report && !report.error) {
               recordQuietly(seat, 'note', message(
                 '被接管的运行结束了；它的退出码已经随上一个 daemon 丢失，按结果文件里没有报错推断为成功退出（0）。',
                 'Adopted run exited; exit code was lost with previous daemon, inferred success (0) because result file has no error.',
@@ -1798,8 +1879,9 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
               settleSafely('interrupted', null);
             }
           };
-          check();
-          if (!settled) adoptPoll = setInterval(check, ADOPT_POLL_MS);
+          const poll = () => check().catch(failRun);
+          poll();
+          if (!settled) adoptPoll = setInterval(poll, ADOPT_POLL_MS);
           return;
         }
 
@@ -1910,6 +1992,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             }
           }
 
+          run.spawnedAfter = Date.now();
           child = spawn(spec.spawn.command, args, {
             cwd: workDir.dir,
             env: {
@@ -1918,6 +2001,8 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
               // R-6: the seat id itself; cli-runner hands it to the backends it starts, and the MCP
               // bridge a backend starts reports it with a dispatch so the daemon knows who asks.
               SPECIALIST_SEAT_ID: seat,
+              SPECIALIST_SEAT_LEVEL: level ?? '',
+              SPECIALIST_SEAT_WRITING_HANDOFF: writingHandoff ? '1' : '',
               SPECIALIST_SEAT_PLAN: plan ? JSON.stringify(plan) : '',
               SPECIALIST_SEAT_SESSION_FILE: sessionFile ?? '',
               // C-1 / C-5: the newest hand-off document of the expert ('' when it has none).
@@ -1948,7 +2033,6 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
         } catch (err) {
           try {
             store.recordEvent({ seat, kind: 'error', body: err.message });
-            store.setSeatState({ seat, state: 'failed' });
           } catch {
             // ledger trouble must not lose the result
           }
@@ -1963,12 +2047,17 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           attempted = step;
           recordQuietly(seat, 'backend_attempt', `${step.kind}/${step.model}${step.effort ? '@' + step.effort : ''}`);
         });
+        run.child = child;
         run.pid = child.pid ?? null;
         if (run.pid !== null) armTimeout(timeoutMinutes(spec) * 60000);
 
         child.once('spawn', () => {
           try {
-            store.bindSeat({ seat, handle: 'pid', pid: child.pid });
+            const body = JSON.stringify(workerStart(child.pid, run.spawnedAfter));
+            store.inTransaction(() => {
+              store.bindSeat({ seat, handle: 'pid', pid: child.pid });
+              store.recordEvent({ seat, kind: 'worker_start', body });
+            });
           } catch {
             // the seat row is gone; the child keeps running anyway
           }

@@ -17,6 +17,8 @@
 
 ## 快速开始
 
+以下安装命令适用于全新安装。使用已有派生版本时，请在原有副本中按其本地说明操作，先核对 `preferences.json` 和数据目录。
+
 ### 让 AI agent 安装
 
 把下面这段话复制给能在本机执行命令、配置 MCP 的编程 agent。你也可以[手动安装](#手动安装)。
@@ -94,6 +96,8 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 装有 `hwiki` 时，岗位先检索本地笔记，新查到的材料通过 `hwiki ai-note` 写回。未安装时直接交回结论和来源链接，缺少 `hwiki` 不列入未完成。
 
+daemon 在 PATH 找到 `hwiki` 时，需要选择能通过 CLI 写入笔记的后端。Codex 的只读沙箱和 Grok 的领域工作目录都无法保证写回，此时首选和回退均跳过这两家。如果岗位授权范围内没有兼容后端，服务会在开座位前说明原因。没有 `hwiki` 命令时，Codex 仍可在只读沙箱里使用原生搜索。只注册 MCP 服务不会安装 CLI。
+
 ## 为什么用 specialist-subagents？
 
 | 需求 | 服务如何处理 |
@@ -159,7 +163,7 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 `src/cli-runner.mjs` 支持订阅 CLI `codex`、`grok`、`claude`、Antigravity 的 `agy`；按量 DeepSeek 经 `src/seat-runner.mjs` 调用 `pi`。`SPECIALIST_AGY_BIN` 可覆盖 `agy` 路径，显式空值或不存在的路径均不回退。
 
-[presets.json](./presets.json) 定义后端顺序、`standard` / `max` 型号、思考档位、上下文容量、压缩参数和各岗位 `best`。当前例子：Codex `gpt-6.1-sol`、Antigravity 标准档 `gemini-4-hydrogen-medium`、高档 `claude-opus-5-5-high`。岗位墙可选最佳默认、指定后端及闪电（`max`）档，本机覆盖存于 `.data/backend-prefer.json` 和 `.data/presets.json`。最佳默认按岗位适配与能力选择，不按成本偏好选择；实际调度仍考虑健康与配额。联网岗位在全平台跳过默认沙箱无外网的 Codex。Codex 高阈值压缩（`compact.codex` / `model_context_window`）及待端到端实测说明见 [doc/impl/compaction.md](./doc/impl/compaction.md)。
+[presets.json](./presets.json) 定义后端顺序、`standard` / `max` 型号、思考档位、上下文容量、压缩参数和各岗位 `best`。当前例子：Codex `gpt-6.1-sol`、Antigravity 标准档 `gemini-4-hydrogen-medium`、高档 `claude-opus-5-5-high`。岗位墙可选最佳默认、指定后端及闪电（`max`）档，本机覆盖存于 `.data/backend-prefer.json` 和 `.data/presets.json`。最佳默认按岗位适配与能力选择，不按成本偏好选择；实际调度仍考虑健康与配额。获准联网的岗位可用 Codex 原生搜索，无需在 shell 中另开网络访问。Codex 高阈值压缩（`compact.codex` / `model_context_window`）及待端到端实测说明见 [doc/impl/compaction.md](./doc/impl/compaction.md)。
 
 派单前，`src/presets.mjs` 结合 `.data/backend-health.sqlite`（缺库时只读兼容旧 `.data/backend-health.json`）与本地 Codex rollout 最新 5 小时 / 周配额水位。认证或订阅受限冷却 **30 分钟**；配额耗尽按已知重置时间冷却，未知时兜底 **15 分钟**；启动故障冷却 **5 分钟**。高压时 Codex 后移；用户显式点名可保留高压首选，但满额或冷却时仍避让。
 
@@ -167,13 +171,66 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 成本报告按岗位和模型显示可计价单数与总单数。每采用一单的成本等于全部可计价任务的费用除以其中直接采用的单数。用量或价格未知的任务保留验收结论，费用和分母都不计入。按量估算使用记录中的金额。API 标价折算优先采用已有折算值，缺失时按具体型号查[价目表](./src/pricing.mjs)。实际扣费以账单为准。
 
-已有 `.data/presets.json` 本机覆盖优先于仓库 `presets.json`；更新默认值后请先确认旧覆盖是否仍在生效。
+岗位的最佳默认先读 `presets.json`，再应用 `preferences.json`，最后使用 `.data/presets.json` 中本机保存的有效选择。
 
 后端在**动手前**失败可顺延下一家；**动手后**失败则保留现场、列出已改文件并停止自动重试。唯一例外：`model_refusal*` 安全过滤事件允许一个不带历史的新会话接手一次，记为 `takeover`。
 
 带 `dispatch` 的岗位由 `cli-runner` 挂载本服务 MCP，并注入 `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`。`leader` 只见派单、结果、验收工具，普通岗位不能继续派人。
 
-## MCP 工具：全部 19 个
+## 仓库偏好设置
+
+仓库根目录可选用 `preferences.json`。文件缺省时下列三个开关均关闭，显式设置的环境变量 `1` 或 `0` 优先。修改文件后重启相应进程。
+
+| 字段 | 用途 |
+|---|---|
+| `refineByAge` | 启用按时间触发的改进。对应 `SPECIALIST_SUBAGENTS_REFINE_BY_AGE`。 |
+| `compactContext` | 精简普通成员上下文。对应 `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`。 |
+| `windowsUserEnvironmentFallback` | 只在 Windows 默认安装的 Antigravity 使用 Gemini 且未继承密钥时，允许从当前 Windows 用户环境恢复。显式指定 CLI 路径或自定义服务地址时不读取。对应 `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`。配置里只写开关，不写密钥。 |
+
+可用 `"language": "zh"` 或 `"language": "en"` 指定本副本的默认语言。环境变量 `SPECIALIST_SUBAGENTS_LANG` 优先。
+
+例如 `{"compactContext": true}` 仅启用上下文精简。格式错误、未知字段或非布尔开关会明确报错。维护时可调用 `archivePlan(db, { includeLegacy: true })` 识别已改为按领域寻址的历史目录座位。日常归档不会启用这一条件。
+
+### 单独调整岗位
+
+把 `roles` 放进根目录的 `preferences.json`。键名使用已注册的岗位 ID。以下示例让 Explorer 继续使用已有 skill，关闭该岗位自动生成改进候选的功能。
+
+```json
+{
+  "roles": {
+    "explorer": {
+      "preferredBackend": "codex",
+      "preferredLevel": "standard",
+      "backends": ["codex", "claude", "deepseek"],
+      "skillLoop": false,
+      "useSkill": true
+    }
+  }
+}
+```
+
+- `preferredBackend` 和 `preferredLevel` 分别设置最佳默认后端和档位。档位为 `standard` 或 `max`。本机保存值只覆盖对应岗位，单次指定档位和健康重排仍然有效。
+- `backends` 是有顺序的非空名单，不能重复、不能扩大岗位原有范围。`deepseek` 会结束回退链，使用时放在最后。设置页只提供允许的选项。旧选择已不在名单内时，该岗位回到可用的默认后端，保留有效档位。
+- `skillLoop` 控制是否参加自动改进。`useSkill` 单独控制标准执行器是否在记忆之前附带岗位 skill。未配置的字段继续使用仓库默认值。
+- 这五个字段是全部可调项。不能在这里覆盖授权、合同、命令或任意启动参数。改完偏好后重启相关进程。可用 `node src/role-contract.mjs` 在启动前检查。
+
+## 派生版本只新增文件
+
+需要保留上游完整实现时，在派生仓库新增 `PUBLIC_BASE`，单独一行记录已合入的上游 commit 完整 ID。没有启用该约定的独立仓库无需创建此文件。
+
+- `npm run check:shared` 检查基准中的全部受跟踪文件。`npm test` 和 CI 也会运行这项检查。独立仓库会显示未配置基准。
+- 允许在任何目录新增文件，已有路径不能修改、删除、改名、改变类型或执行位。工作区和 index 分别检查。配置了指向本地副本的 `upstream` 时还会比对上游工作区和实际文件。
+- 检查不会联网。派生仓库的本地 Git 历史必须包含基准。更新时先合入所需的上游 commit，解决与新增文件的同名冲突，将 `PUBLIC_BASE` 更新到对应上游版本，用 `git add PUBLIC_BASE` 暂存后再检查。基准必须已合入或在本次合并中，且自身不含派生标记。离线检查无法验证来源，选取基准时还要核对上游身份。
+
+## MCP 工具与宿主差异
+
+`seat_start` 可用 `level: "standard"` 或 `"max"` 指定单次档位，不改变全局设置或下一单。设置页展开时显示完整模型目录，已保存但暂时不在目录里的模型也会保留。需要输入其他名称时，选择列表末尾的“自定义模型…”。
+
+MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调用也会被拒绝。按 `seat_start.next` 操作。Codex 收到完成通知后按原 run 调用 `task_result`，未登记通知时稍后按 run 取回。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
+
+服务环境变量取 `1` 开启、`0` 关闭。`SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` 精简普通成员的上下文，保留项目规则。`SPECIALIST_SUBAGENTS_REFINE_BY_AGE` 每小时检查低频岗位，至少 2 条新困难且最早已满 14 天时也可派出 refiner，可能增加模型调用。条数和天数分别由 `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT`、`SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS` 调整。两项默认关闭，原有 5 条触发规则保留。
+
+如需恢复上一份备份，可用 `node bin/specialist-subagents.mjs rollback <岗位> --reason "原因"` 或 `skill_rollback`。没有备份时拒绝恢复。现行文件有手工改动时先核对，再决定是否用 `--force` 跳过当前文件校验。
 
 `src/mcp-stdio.mjs` 不自持状态；握手时读取 [dispatch/team-leader.md](./dispatch/team-leader.md) 作为 MCP `instructions`。`dispatch_guide` 按需提供总纲或单岗指南。公开工具名、CLI 名与 `seat-coder-16` 等标识保持稳定；座位表示持久 specialist 身份。
 
@@ -184,7 +241,7 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 | 派单与结果（4） | `seat_start`、`task_wait`、`task_result`、`task_cancel` | `seat_start` 立即返回座位号与 run 号，接受 `cwd`、`domain`、`topic`、点名 `seat` 与 `fork: "context" \| "fresh"`。`task_wait` 阻塞等报告；`task_result` 取结果；`task_cancel` 终止进程树，保留座位与台账。 |
 | 岗位与座位（7） | `role_list`、`seat_list`、`seat_show`、`seat_rename`、`seat_close`、`seat_merge`、`seat_split` | 实时岗位、后端与水位信息；名录、详情、改名、归档、合并并交接、按主题拆分。 |
 | 验收与记忆（3） | `seat_verdict`、`memory_write`、`memory_read` | `accepted` / `revised` / `rejected`，后两者进入困难账本。记忆单条 4000 字符，注入预算 4096 字节；`fact` 优先于 `lesson` / `note`。 |
-| 困难与演化（4） | `difficulty_report`、`difficulty_decide`、`candidates`、`candidate_decide` | 查看、裁决困难；审阅 skill 候选 diff，执行 `enable` / `reject` / `defer` / `supersede`。`--profile core` 隐藏并禁用此组。 |
+| 困难与演化（5） | `difficulty_report`、`difficulty_decide`、`candidates`、`candidate_decide`、`skill_rollback` | 查看、裁决困难；审阅 skill 候选 diff，执行 `enable` / `reject` / `defer` / `supersede`。`--profile core` 隐藏并禁用此组。 |
 | 派活指南（1） | `dispatch_guide` | 读取组长指南或 `dispatch/<role>.md`。 |
 
 ## 核心机制
@@ -212,7 +269,7 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 Hwiki 自身的 CLI / MCP 工具只做本地 commit，不联网同步。但 `librarian` 默认 `sync_remote: true`。目标仓库显式设置 `git config --local claude.allowPush true`，即授权本编排服务在 `librarian` 整理前后执行 pull 与 `git push`。Hwiki 防泄密筛查保护的是检索索引（`document-index`），不拦截文件写入或本地 git commit。
 
-HTTP 控制面校验 `Host`，只接受 `127.0.0.1`、`localhost`、`[::1]`。非 GET / HEAD 请求携带 `Origin` 时，必须严格匹配本端口的 `http://127.0.0.1` 或 `http://localhost`；携带 `Sec-Fetch-Site` 时仅接受 `same-origin` / `none`。非空 JSON 请求体需使用 `Content-Type: application/json`；`POST /shutdown` 可用空 body。
+HTTP 控制面校验 `Host`，只接受 `127.0.0.1`、`localhost`、`[::1]`。非 GET / HEAD 请求携带 `Origin` 时，必须严格匹配本端口的 `http://127.0.0.1` 或 `http://localhost`；携带 `Sec-Fetch-Site` 时仅接受 `same-origin` / `none`。非空 JSON 请求体需使用 `Content-Type: application/json`；`POST /shutdown` 可用空 body。 请求体超过 1 MiB 时返回 HTTP 413。
 
 `Origin` / `Sec-Fetch-Site` 只拦截浏览器跨站请求。未设 `SPECIALIST_SUBAGENTS_TOKEN` 时，同机非浏览器进程不带这两个头即可访问 `/seat/start`、`/presets`、`/shutdown`，并利用当前用户 CLI 登录态派发带 shell 的岗位。多用户主机、共享服务器或存在不可信本地脚本的机器应设 token。
 
@@ -233,7 +290,7 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 | `pool` | 一行显示执行中的任务数和近 30 天活跃专家数。服务不可用时显示未知，不阻塞。 |
 | `wait <seat\|run> [--timeout s]` | 等待结束，打印与 `task_result` 相同的结果。默认 6 小时，上限 24 小时；退出码 `0` 完成、`1` 异常结束、`2` 用法错误、`3` 超时。 |
 | `refine <role>` | 请求检查指定岗位是否符合 skill 提炼条件。 |
-| `mcp` | 薄 stdio 转发壳；`--profile core` 隐藏并禁用 4 个 skill 提炼工具。只连接现有 daemon，不自行拉起。 |
+| `mcp` | 薄 stdio 转发壳；`--profile core` 隐藏并禁用 5 个 skill 提炼工具。只连接现有 daemon，不自行拉起。 |
 | `demo` | 引导检查后进行真实模型派单。 |
 
 近 30 天接过业务的未归档目录或领域专家计入活跃数，排除交接、一次性座位、分身和 Refiner。`GET /pool` 的 `text` 保留分岗位统计，另提供 `running`、`active_30d` 和 `summary`。
@@ -260,7 +317,7 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 | 配置 | 含义 |
 | --- | --- |
 | `SPECIALIST_SUBAGENTS_PORT` | daemon 端口，默认 `43130`。 |
-| `SPECIALIST_SUBAGENTS_LANG` | 默认英文；以 `zh` 开头的值启用中文。网页 `?lang=en\|zh` 优先于 daemon 默认语言。 |
+| `SPECIALIST_SUBAGENTS_LANG` | 覆盖本副本的语言设置。以 `zh` 开头的值启用中文，缺省为英文。网页 `?lang=en\|zh` 优先于 daemon 默认语言。 |
 | `SPECIALIST_SUBAGENTS_TOKEN` | 可选 Bearer 认证；daemon 与客户端值相同。 |
 | `SPECIALIST_AGY_BIN` | `agy` 精确路径；未设时先查家目录默认路径再查 PATH，显式覆盖后不回退。 |
 | `SPECIALIST_SUBAGENTS_DB` | 台账路径，默认 `.data/ledger.sqlite3`。 |
@@ -273,9 +330,9 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 
 daemon 寿命由 OS 管理，避免客户端 Job Object / cgroup 结束时连带终止活跃座位。看门狗另行安装：
 
-- Windows：`pwsh -File tools/install-watchdog.ps1` 注册登录项 `specialist-subagents-watchdog.vbs`，每分钟检查 `/health`，不可达时拉起 daemon。
+- Windows：`pwsh -File tools/install-watchdog.ps1 -Install` 注册登录项 `specialist-subagents-watchdog.lnk`，每分钟检查 `/health`，不可达时拉起 daemon。
 - macOS：`bash tools/install-watchdog.sh` 注册 LaunchAgent。
-- Linux：`bash tools/install-watchdog-linux.sh` 注册 systemd 用户服务 `specialist-subagents-watchdog.service`；`--remove` 卸载。
+- Linux：`bash tools/install-watchdog-linux.sh --install` 注册 systemd 用户服务 `specialist-subagents-watchdog.service`；`--remove` 卸载。
 
 ## 测试、需求权威与 PRD 验收
 

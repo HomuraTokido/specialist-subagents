@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           # Aligned with package.json engines and @earendil-works/pi-coding-agent@1.5.2 (>= 22.19.0).

@@ -28,7 +28,10 @@ import { language, message } from './presets.mjs';
 // An `uncertain` trace has no tool and no command, so its rule names only `kind` and `why`.
 // A command line of several statements (&&, ||, ; or a line break) matches no rule that names `command`
 // or `max_exit`: its exit code may belong to any of them (`npm run build && rg x` exiting 1 is usually
-// the build), so it keeps counting (2026-10-01 review).
+// the build), so it keeps counting (2026-10-01 review). One exception (2026-12-12): a single leading
+// `cd <dir> &&` prefix (which DeepSeek/pi seats emit around searches and tests) is stripped before the
+// statement check, while `cd` failure messages are matched by `COMMAND_MISSING` so a bad directory
+// still counts as a difficulty instead of being hidden.
 //
 // The one matcher below is applied in four places: seat-runner (DeepSeek) does not record matching
 // outcomes or ask the seat about them, and never puts them in a retry with other outcomes (a retry formed
@@ -65,6 +68,10 @@ const COMMAND_MISSING = new RegExp([
   "(?:^|\\n|：)Could not find '", // node --test
   '(?:^|\\n|：)ERROR: file (?:or directory )?not found: ', // pytest
   'python[\\w.]*(?:\\.exe)?: No module named ', // python -m with the module not installed
+  '(?:^|\\n|：)(?:[a-z0-9_./-]*sh(?:\\.exe)?: )?(?:line \\d+: )?cd: [^\\n]*(?:No such file or directory|not a directory|Permission denied|can\'t cd to)', // POSIX cd failed
+  'The system cannot find the path specified', // cmd cd failed (en)
+  '系统找不到指定的路径', // cmd cd failed (zh)
+  "Cannot find path '[^'\\n]*' because it does not exist", // PowerShell Set-Location / cd failed
 ].join('|'), 'i');
 export function commandMissing(output) {
   return COMMAND_MISSING.test(String(output ?? ''));
@@ -87,6 +94,7 @@ export const MISSING_MARK = missingMark();
 // cuts off the end of the line, after the command word a rule looks at, and an `&&` or `; ` inside one
 // makes the line count, which is the safe side.
 const SHELL_WRAPPER = /^\s*(?:"(?:[^"]*[\\/])?|'(?:[^']*[\\/])?|(?:\S*[\\/])?)(?:pwsh|powershell|bash|sh|zsh|cmd)(?:\.exe)?["']?\s+(?:[-/]{1,2}[A-Za-z][\w-]*(?:\s+[A-Za-z]\w*)?\s+)*?(?:-Command|-c|-lc|\/c)\s+([\s\S]*)$/i;
+const LEADING_CD = /^\s*cd(?:\s+\/[dD])?\s+(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s&|;]+)\s*&&\s*/i;
 const SEVERAL_STATEMENTS = /&&|\|\||;(?=\s|$)|[\r\n]/;
 export function soleCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return null;
@@ -97,6 +105,7 @@ export function soleCommand(command) {
     const quoted = line.match(/^(['"])([\s\S]*)\1$/);
     if (quoted) line = quoted[2].trim();
   }
+  line = line.replace(LEADING_CD, '').trim();
   if (SEVERAL_STATEMENTS.test(line)) return null;
   return line.split('|')[0].trim() || null;
 }

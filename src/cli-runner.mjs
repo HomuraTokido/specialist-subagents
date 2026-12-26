@@ -11,7 +11,7 @@
 // placeholder, tool whitelist matching the grant) checks the role like any other:
 //   --pi {runtime}              the pi CLI, used only for DeepSeek
 //   --role {role}               whose presets apply (presets.json, .data/presets.json)
-//   --network                   the role's work needs the internet, which Codex's sandbox lacks
+//   --network                   web research (Codex uses server-side search, without shell egress)
 //   --tools a,b,c               write/edit in the list -> the CLI's workspace sandbox, else read-only
 //   --append-system-prompt X    a file path or literal text
 //   -p TASK
@@ -52,16 +52,20 @@
 
 import { excerpt } from './handoff-doc.mjs';
 import { execSync, spawn, spawnSync } from 'node:child_process';
+import { loadRoles } from './role-config.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { agyReadProfile, codexMemberArgs, grokMemberEnv, piProjectContext } from './member-context.mjs';
+import { agyEnv } from './agy-env.mjs';
+import { grokBinary } from './grok-binary.mjs';
 import { closingPromptFor, handoffTurns, originalTask, splitClosing } from './closing.mjs';
 import { commandMissing, expectedRule, missingMark, soleCommand } from './expected-traces.mjs';
 import { equivalentCost } from './pricing.mjs';
-import { LEAD_TOOLS } from './lead-tools.mjs';
-import { codexTokenTotalIn, codexQuotaIn, codexQuotaText, compactFor, KINDS, loadSettings, message, planFor, readBackendHealth, readChoice, recordBackendOutcome } from './presets.mjs';
+import { availableWithoutTaskWait, LEAD_TOOLS } from './lead-tools.mjs';
+import { codexTokenTotalIn, codexQuotaIn, codexQuotaText, compactFor, KINDS, loadSettings, message, normalizeLevel, planFor, readBackendHealth, readChoice, recordBackendOutcome } from './presets.mjs';
 import { sessionKind } from './session-kind.mjs';
 import { changedFiles, changedFilesText, worktreeSnapshot } from './takeover.mjs';
 
@@ -288,12 +292,10 @@ function savedSummary(file, budget) {
 
 // The conversation of a session log as plain text, oldest first, a blank line between turns:
 //   【用户】…  【助手】…  【工具结果】…
-// `kind` (codex, grok, claude, pi) is what sessionKind() said wrote the file; the reading is by shape and
-// does not need it, so a log in a format this does not know gives '' rather than a wrong reading.
+// Log format is detected by shape. Only Antigravity adds a read-only reminder after the task.
 // Over `budget` characters the newest turns that fit are kept, and a first line says how much of the
 // start is not there and where it is (the file, and the hand-off document when there is one).
 export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile = '' } = {}) {
-  void kind;
   const turns = sessionTurns(file);
   if (!turns.length) return savedSummary(handoffFile, budget);
   // Select the original suffix first. Filling freed space with older turns can
@@ -317,8 +319,16 @@ export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile =
     text = `【${TURN_LABELS[last.role]}】…${last.text.slice(-(budget - 20))}`;
     used = text.length;
   } else {
-    text = handoffTurns(turns.slice(start))
-      .map((turn) => `【${TURN_LABELS[turn.role]}】${turn.text}`).join('\n\n');
+    const recent = turns.slice(start);
+    // Ignore our exact suffix only while matching closing evidence. Keep the original
+    // text in the hand-off, and keep the budget based on the untouched turns.
+    const suffix = '\n\n' + AGY_READ_ONLY;
+    const matching = kind === 'antigravity' ? recent.map(turn =>
+      turn.role === 'user' && turn.text.endsWith(suffix)
+        ? { ...turn, text: turn.text.slice(0, -suffix.length), original: turn.text }
+        : turn) : recent;
+    text = handoffTurns(matching)
+      .map((turn) => `【${TURN_LABELS[turn.role]}】${turn.original ?? turn.text}`).join('\n\n');
   }
   if (!start) return text;
   if (summary) text = summary + '\n\n' + text;
@@ -348,7 +358,7 @@ export function handoffNote(previousSession, expertise, kind = null, handoffFile
   }
   const reason = previousSession
     ? '上一段会话是用另一个模型跑的，接不上'
-    : '上一段会话没有沿用（这个目录自上次以来改动很大，或那段会话的记录文件已经不在了）';
+    : '上一段会话没有沿用（没有可供续接的会话文件）';
   const lines = [`（服务消息）你是这个目录的常驻专家，但${reason}，这是一个新会话。`];
   if (expertise) lines.push(`你上次留下的专长说明：\n${expertise}`);
   if (previousSession) lines.push(`上一段会话的完整记录在 ${previousSession}，需要时可以读，不需要就别读。`);
@@ -610,9 +620,20 @@ function codexRollout(threadId) {
 // handyman spent 14 times its usual tokens retrying. Commands like this are attempts, not work.
 export const CODEX_UNSTARTED = /Failed to create unified exec process:\s*(.*)/;
 
-async function codexExec(entry, common, cwd, resumeId, prompt, echo) {
+// The standalone npm CLI cannot use the desktop app's registered-core provisioning service.
+// Keep its own Windows sandbox and permission arguments, and leave the parent environment intact.
+export function codexExecEnv(env, platform = process.platform) {
+  if (platform !== 'win32') return env;
+  const child = { ...env };
+  for (const key of Object.keys(child)) {
+    if (key.toUpperCase() === 'CODEX_WINDOWS_REGISTERED_CORE') delete child[key];
+  }
+  return child;
+}
+
+async function codexExec(command, cwd, resumeId, prompt, echo) {
   // `-`: the prompt comes on stdin (header), for a fresh session and after `resume <id>` alike.
-  const args = [entry, 'exec', ...common, ...(resumeId ? ['resume', resumeId] : []), '-'];
+  const args = [...command, ...(resumeId ? ['resume', resumeId] : []), '-'];
   const out = { id: null, text: '', commands: [], usage: [], error: null, toolItems: 0, unstarted: 0, sandboxError: null, failed: false };
   const messages = [];
   // Anything Codex did besides talk or think counts as work: a command, a file change, an MCP call.
@@ -622,6 +643,7 @@ async function codexExec(entry, common, cwd, resumeId, prompt, echo) {
   let lastTurn = null;
   const res = await spawnCollect(process.execPath, args, {
     cwd,
+    env: codexExecEnv(process.env),
     input: prompt,
     onLine: (line) => {
       let ev;
@@ -648,6 +670,9 @@ async function codexExec(entry, common, cwd, resumeId, prompt, echo) {
         if (item.type === 'agent_message') {
           messages.push(item.text ?? '');
           if (echo) process.stdout.write(`${item.text ?? ''}\n`);
+        } else if (item.type === 'web_search') {
+          // T-1 tracks tool use without recording search terms or treating it as a shell command.
+          if (echo) process.stdout.write('\n· web_search\n');
         } else if (item.type === 'command_execution') {
           out.commands.push(item);
           if (echo) process.stdout.write(`\n· ${String(item.command ?? '').slice(0, 160)}\n`);
@@ -671,19 +696,13 @@ async function codexExec(entry, common, cwd, resumeId, prompt, echo) {
   return out;
 }
 
-// The user's global $CODEX_HOME/AGENTS.md is the user's own rules for interactive Codex (for instance:
-// verify yourself, commit locally), and Codex always loads it: no flag or config key turns it off,
-// --ignore-user-config included (Hwiki ai-tooling/codex-cli-disable-global-agents-md-codex-home). A
-// separate CODEX_HOME would drop it, but on Windows that home lacks the elevated sandbox's setup state
-// and the first command reinstalls it, resetting the machine-wide sandbox accounts' passwords
-// (branch fix/codex-home, left unmerged). So the seat is told, as a developer instruction, which
-// Codex ranks above AGENTS.md (a user message), that those rules are not its own; a probe on
-// 2026-10-01 had the model answer that they do not apply to the seat. The sentence names no action
-// (web_researcher's contract itself asks for a local Hwiki commit): the contract decides.
+// Keep the configured Codex home and its sandbox state. Scope the worker note
+// to main-session instructions without discarding project rules or changing grants.
 const CODEX_SEAT_NOTE =
-  '这次运行是 specialist-subagents 服务派出的专家座位。上下文里如果有用户全局的 AGENTS.md，' +
-  '那是用户自己交互使用 Codex 时的规则，不适用于这里；这里以任务开头给出的岗位合同和岗位 skill 为准，' +
-  '两者冲突时以岗位合同为准。';
+  '你是 specialist-subagents 派出的岗位成员。用户全局 AGENTS.md、AGENTS.override.md 和宿主提示中，' +
+  '仅面向交互主会话的规则不适用于本岗位。遵守项目规则和实际授权。' +
+  '按岗位合同和岗位 skill 执行本单，两者冲突时以岗位合同为准。';
+
 // A TOML basic string for `-c key=value`: JSON's escapes (quotes, backslashes, control characters,
 // \uXXXX) are all valid TOML escapes.
 function tomlString(text) {
@@ -715,16 +734,18 @@ async function runCodexBackend(backend, ctx) {
   // among them would let it delegate) or native subagents; auth still comes from CODEX_HOME.
   // Dropping the config also drops the Windows sandbox mode, without which every command is refused,
   // so it is put back here; nobody is there to approve, so approval is off and the sandbox is the
-  // boundary. The global AGENTS.md is still loaded; CODEX_SEAT_NOTE above says it is not the seat's.
-  const common = [
+  // boundary. CODEX_SEAT_NOTE distinguishes main-session rules from project instructions.
+  // --search is global, before exec for both fresh and resumed turns. Responses web_search
+  // runs server-side; it grants no outbound access to shell commands such as curl or npm install.
+  const command = [
+    entry, ...(ctx.network ? ['--search'] : []), 'exec',
     '--json', '-m', backend.model, '-s', ctx.writes ? 'workspace-write' : 'read-only',
     ...(backend.effort ? ['-c', `model_reasoning_effort="${backend.effort}"`] : []),
     '--skip-git-repo-check', '--ignore-user-config',
+    ...(ctx.network ? [] : ['-c', 'web_search="disabled"']),
+    ...codexMemberArgs(ctx),
     '-c', `developer_instructions=${tomlString(CODEX_SEAT_NOTE)}`,
     '-c', 'agents.enabled=false', '-c', 'approval_policy=never',
-    // No network inside Codex's sandbox on Windows: sandbox_workspace_write.network_access=true was
-    // tried on 2026-09-23 and curl still could not connect. A task that has to install or fetch
-    // belongs on Grok (its workspace profile allows network) or DeepSeek.
     ...(process.platform === 'win32' ? ['-c', 'windows.sandbox=elevated'] : []),
     // C-4: compact late, at the role's threshold or the default (the latest Codex allows).
     ...codexCompactArgs(ctx.compact?.codex, backend.context_tokens ?? CODEX_DEFAULT_WINDOW),
@@ -734,7 +755,7 @@ async function runCodexBackend(backend, ctx) {
   const resumeId = ctx.previous?.kind === 'codex' ? ctx.previous.id : null;
   const zero = { input_tokens: 0, output_tokens: 0 };
   const before = resumeId ? codexTokenTotalIn(ctx.previousSession) : zero;
-  const run = await codexExec(entry, common, ctx.cwd, resumeId, resumeId ? ctx.resumePrompt : ctx.freshPrompt, true);
+  const run = await codexExec(command, ctx.cwd, resumeId, resumeId ? ctx.resumePrompt : ctx.freshPrompt, true);
   const rollout = run.id ? codexRollout(run.id) : null;
   const baseline = resumeId && run.id && run.id !== resumeId ? zero : before;
   const mainTotal = run.usage.at(-1) ?? (rollout && codexTokenTotalIn(rollout));
@@ -743,11 +764,11 @@ async function runCodexBackend(backend, ctx) {
   // Every tool step was a command the sandbox never started: nothing was done, whatever the exit code,
   // so the task goes on to the next backend (CODEX_UNSTARTED).
   if (run.unstarted && run.unstarted === run.toolItems) {
-    return failure(message(`codex 没跑起来（沙箱起不来，${run.unstarted} 条命令一条都没执行：${String(run.sandboxError).slice(0, 80)}；Codex 桌面版开着时 CLI 0.162.1 会这样，升到 0.163.0 以上可修）`, `codex did not start (sandbox startup failed; none of ${run.unstarted} commands executed: ${String(run.sandboxError).slice(0, 80)}; CLI 0.162.1 can fail with the desktop app open; upgrade to 0.163.0 or later)`), { quota: after });
+    return failure(message(`codex 没跑起来（沙箱起不来，${run.unstarted} 条命令一条都没执行：${String(run.sandboxError).slice(0, 80)}；Codex 桌面版开着时 CLI 0.162.1 会这样，升到 0.163.0 以上可修）`, `codex did not start (sandbox startup failed; none of ${run.unstarted} commands executed: ${String(run.sandboxError).slice(0, 80)}; CLI 0.162.1 can fail with the desktop app open; upgrade to 0.163.0 or later)`), { quota: after, usage: mainUsage });
   }
   if (run.failed || !run.produced) {
     const reason = String(run.error ?? message('没有输出', 'No output')).slice(0, 120);
-    if (!run.toolItems) return failure(message(`codex 没跑起来（${reason}）`, `codex did not start (${reason})`), { quota: after });
+    if (!run.toolItems) return failure(message(`codex 没跑起来（${reason}）`, `codex did not start (${reason})`), { quota: after, usage: mainTotal ? mainUsage : [] });
     return failure(message(`codex 干到一半失败了（${reason}）`, `codex failed after starting work (${reason})`), {
       worked: true,
       progress: message(`它已经动过手：执行了 ${run.toolItems} 次命令或工具调用${run.produced ? '，也写出了部分回答' : ''}`, `Work already started: ${run.toolItems} command or tool calls${run.produced ? ', with a partial answer' : ''}`),
@@ -761,7 +782,7 @@ async function runCodexBackend(backend, ctx) {
 
   const closingPrompt = closingPromptFor(ctx.task);
   const note = closingPrompt
-    ? await codexExec(entry, common, ctx.cwd, run.id, closingPrompt, false)
+    ? await codexExec(command, ctx.cwd, run.id, closingPrompt, false)
     : { failed: true, produced: false, usage: [] };
   // A closing question that failed or said nothing is "unknown", not "nothing left": null leaves the
   // seat's stored backlog alone (closing.mjs, exec.mjs).
@@ -802,13 +823,6 @@ async function runCodexBackend(backend, ctx) {
 
 // ---- Grok --------------------------------------------------------------------------------------
 
-function grokBinary() {
-  const pinned = process.env.SPECIALIST_GROK_BIN;
-  if (pinned && fs.existsSync(pinned)) return pinned;
-  const home = path.join(os.homedir(), '.grok', 'bin', process.platform === 'win32' ? 'grok.exe' : 'grok');
-  return fs.existsSync(home) ? home : null;
-}
-
 function grokSessionFile(sessionId) {
   let found = null;
   walkFiles(path.join(os.homedir(), '.grok', 'sessions'), (full, name) => {
@@ -826,7 +840,7 @@ function grokSessionFile(sessionId) {
 // needs the internet (web_researcher, --network) gets the workspace profile: its cwd is the service's
 // own per-domain directory, which is the only project path it can write.
 function grokSandboxArgs(ctx) {
-  const profile = ctx.writes || ctx.network ? 'workspace' : 'read-only';
+  const profile = ctx.writes || ctx.grokNetwork ? 'workspace' : 'read-only';
   return ['--sandbox', profile, '--always-approve'];
 }
 
@@ -838,8 +852,7 @@ async function grokRun(bin, backend, ctx, resumeId, prompt) {
   } catch (err) {
     return { text: '', id: resumeId, usage: null, cost: null, error: message(`写不了交给 Grok 的提示文件 ${promptFile}（${err?.code ?? err?.message ?? err}）`, `Could not write Grok prompt file ${promptFile} (${err?.code ?? err?.message ?? err})`) };
   }
-  // No subagents: the seat does the work itself. Grok has no MCP servers configured on this machine,
-  // so it cannot reach specialist-subagents; if one is ever added, deny it here.
+  // Keep native subagents off. Project integrations may also come from Claude or Cursor.
   const args = [
     '--prompt-file', promptFile, '-m', backend.model, '--output-format', 'json', '--no-subagents', '--cwd', ctx.cwd,
     ...(backend.effort ? ['--reasoning-effort', backend.effort] : []),
@@ -847,7 +860,7 @@ async function grokRun(bin, backend, ctx, resumeId, prompt) {
     ...(resumeId ? ['--resume', resumeId] : []),
   ];
   // C-4: compact late, at the role's percent of the window or the default (100).
-  const res = await spawnCollect(bin, args, { cwd: ctx.cwd, env: grokEnv(process.env, ctx.compact?.grok) });
+  const res = await spawnCollect(bin, args, { cwd: ctx.cwd, env: grokMemberEnv(ctx, grokEnv(process.env, ctx.compact?.grok)) });
   let out = null;
   try {
     out = JSON.parse(res.stdout);
@@ -1119,16 +1132,10 @@ async function runClaudeBackend(backend, ctx) {
 // by name and by full path, so a tester could not run a JS project's tests, while git ran and a
 // Set-Content outside the working directory went through. It kept the commands a seat needs and not the
 // writes it should keep in, so a role is held to its directory by its contract, as Claude's Bash is.
-// There is no read-only switch: `--mode plan` writes nothing but ends WAITING on a plan for a human to
-// approve, which no seat can use. Without the skip flag the CLI's own headless policy applies: shell
-// commands are soft-denied, but reading and writing files inside the workspace is allowed. So a read-only
-// role on this backend is held to read-only by its contract, not by a sandbox, and the skip flag adds
-// nothing for it but the commands. A role with a shell and no write tools (tester, web_researcher) took
-// the policy before 2026-10-22 and could not run one: a tester's command came back "a tool required
-// the "command" permission that headless mode cannot prompt for", and the run slid to the next backend.
-// Its MCP servers are the user's global ~/.gemini/config/mcp_config.json (hwiki and unityMCP on this
-// machine); specialist-subagents is not among them, so a seat here cannot delegate. If it is ever added
-// there, this backend needs a way to turn it off before it is used again.
+// The native read-only agent exposes just read_file for simple workspaces. Otherwise
+// the CLI's headless policy denies commands and the role contract limits file access.
+// Only roles with shell or write tools use the skip flag. Full sessions can inherit
+// global MCP servers, whose dispatch calls must still pass the service's grant checks.
 // agy resolution: explicit SPECIALIST_AGY_BIN, then home defaults, then PATH unless tests disable it.
 //   ~/.local/bin/agy(.exe)  first: `install.ps1 --dir %USERPROFILE%\.local\bin`, next to claude.exe.
 //     The installer's own default, %LOCALAPPDATA%\agy\bin, is unsafe on Windows when the install runs
@@ -1169,7 +1176,7 @@ function agyBinary() {
 // bridge shows a member seat no tools (it inherits the seat's environment: SPECIALIST_CALLER_SEAT set,
 // SPECIALIST_CALLER_DISPATCH not 1), and the daemon refuses its dispatches anyway.
 // What keeps an Antigravity Lead from dispatching, or null. Two things must be in agy's global config:
-// the server itself (mcp_config.json), and a grant for each Lead tool (config.json's
+// the server itself (mcp_config.json), and a grant for each visible Lead tool (config.json's
 // userSettings.globalPermissionGrants.allow, `mcp(<server>/<tool>)`). Without the grant agy's headless
 // mode denies the call: on 2026-10-22 a Lead read seat_start's schema and was refused at the call with
 // "user denied permission for mcp(specialist-subagents/seat_start)". A role that writes or runs commands
@@ -1189,7 +1196,7 @@ export function agyDispatchProblem(home = os.homedir(), unattended = false) {
   try {
     allow = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'))?.userSettings?.globalPermissionGrants?.allow ?? [];
   } catch {}
-  const missing = LEAD_TOOLS.map((tool) => `mcp(${DISPATCH_SERVER}/${tool})`).filter((grant) => !allow.includes(grant));
+  const missing = LEAD_TOOLS.filter(availableWithoutTaskWait).map((tool) => `mcp(${DISPATCH_SERVER}/${tool})`).filter((grant) => !allow.includes(grant));
   if (missing.length) {
     return message(`agy 的 ~/.gemini/config/config.json 里 userSettings.globalPermissionGrants.allow 缺 ${missing.join('、')}；无头模式会拒绝没有授权的 MCP 调用，把这几条加进去，配法见 doc/connect.md`, `agy ~/.gemini/config/config.json is missing userSettings.globalPermissionGrants.allow entries: ${missing.join(', ')}. Headless mode denies ungranted MCP calls; add these grants. Register the server in ~/.gemini/config/mcp_config.json; see doc/connect.md`);
   }
@@ -1202,16 +1209,19 @@ function agySessionFile(conversationId) {
   return fs.existsSync(file) ? file : null;
 }
 
-// The user's ~/.gemini/GEMINI.md (global rules for her own interactive use) and the workspace's
-// AGENTS.md / GEMINI.md are always loaded by agy, with no flag to turn them off; like Codex, the seat is
-// told in front of its first prompt that they are not its rules.
-// agy also carries its own subagent tools (define_subagent, invoke_subagent, browser_subagent,
-// manage_subagents) and, unlike Grok's --no-subagents, no flag removes them; a seat that spawns them
-// spends the subscription several times over for one task, so the same note asks it not to.
+// Full agy sessions still receive the operator's interactive instructions.
 const AGY_SEAT_NOTE =
-  '（服务消息）这次运行是 specialist-subagents 服务派出的专家座位。上下文里如果有用户全局的 GEMINI.md 或工作区的 AGENTS.md，' +
-  '那是用户自己交互使用时的规则，不适用于这里；这里以下面给出的岗位合同和岗位 skill 为准，两者冲突时以岗位合同为准。' +
+  '（服务消息）这是 specialist-subagents 的专家座位。个人交互规则只适用于主会话，项目约定在岗位权限内照常适用。遵守岗位合同与岗位 skill，冲突时合同优先。' +
   '这一单你自己做完：不要开子代理（define_subagent、invoke_subagent、browser_subagent、manage_subagents 都不用），也不要开后台任务。';
+
+const AGY_READ_ONLY = '本岗位只有只读权限。直接用 read_file 读取工作区文件，按需指定行范围。查找只用可用的原生只读工具。不要调用 run_command 或终端（包括 PowerShell、rg 和 git），无头环境无法审批命令。缺少工具时明确说明查不到的部分。';
+
+export function agyPrompt(tools, resumeId, prompt, writingHandoff = false) {
+  // The hand-off already contains its evidence. The ordinary read-only
+  // reminder would point the writer back to files outside its workspace.
+  if (writingHandoff) return [resumeId ? '' : AGY_SEAT_NOTE, prompt, '直接按已有材料写交接，勿调用工具。'].filter(Boolean).join('\n\n');
+  return [resumeId ? '' : AGY_SEAT_NOTE, prompt, agyUnattended(tools) ? '' : AGY_READ_ONLY].filter(Boolean).join('\n\n');
+}
 
 function agyToolLine(step) {
   const params = step.tool_info?.parameters ?? {};
@@ -1236,16 +1246,24 @@ export function agyArgs({ model, effort = null, unattended = false, resumeId = n
 
 async function agyRun(bin, backend, ctx, resumeId, prompt, echo) {
   const args = agyArgs({ model: backend.model, effort: backend.effort, unattended: agyUnattended(ctx.tools), resumeId });
-  const userEvent = { event: 'user', message: { content: resumeId ? prompt : `${AGY_SEAT_NOTE}\n\n${prompt}` } };
+  if (ctx.readProfile) args.push(...ctx.readProfile.args);
+  // Keep the closing question intact. Its JSON suffix is used to filter repeated turns.
+  const content = !echo ? prompt : ctx.readProfile
+    ? [ctx.readProfile.project, prompt].filter(Boolean).join('\n\n')
+    : agyPrompt(ctx.tools, resumeId, prompt, ctx.writingHandoff);
+  const userEvent = { event: 'user', message: { content } };
   let result = null;
   let actualModel = null;
   let id = resumeId;
+  let started = false;
   let toolCalls = 0;
+  let onlyReads = true;
   const toolErrors = [];
   // The result's usage counts the whole conversation, earlier runs included; each step reports its own.
   const steps = [];
   const res = await spawnCollect(bin, args, {
     cwd: ctx.cwd,
+    env: ctx.agyEnv,
     input: `${JSON.stringify(userEvent)}\n`,
     onLine: (line) => {
       let ev;
@@ -1254,6 +1272,7 @@ async function agyRun(bin, backend, ctx, resumeId, prompt, echo) {
       } catch {
         return;
       }
+      if (ev?.event === 'init' || ev?.event === 'step_update') started = true;
       if (ev?.event === 'init') id = ev.conversation_id ?? id;
       else if (ev?.event === 'result') result = ev.result ?? null;
       else if (ev?.event === 'step_update') {
@@ -1262,6 +1281,7 @@ async function agyRun(bin, backend, ctx, resumeId, prompt, echo) {
         if (step.state === 'DONE' && step.usage) steps.push(step.usage);
         if (step.step_type === 'tool' && step.state === 'DONE') {
           toolCalls += 1;
+          if (step.tool_name !== 'read_file') onlyReads = false;
           if (step.tool_info?.error) toolErrors.push(step);
           if (echo) process.stdout.write(agyToolLine(step));
         } else if (step.step_type === 'agent_response' && echo && step.text_delta) {
@@ -1275,7 +1295,21 @@ async function agyRun(bin, backend, ctx, resumeId, prompt, echo) {
     ? result?.error || lastLines(res.stderr) || (result?.status ? message(`agy 结束状态 ${result.status}`, `agy final status ${result.status}`) : message(`agy 退出码 ${res.code}`, `agy exit code ${res.code}`))
     : null;
   const usage = steps.length ? steps : resumeId || !result?.usage ? [] : [result.usage];
-  return { text, id: result?.conversation_id || id, actualModel, usage, error, toolCalls, toolErrors };
+  return { text, id: result?.conversation_id || id, actualModel, started, usage, error, toolCalls, toolErrors, onlyReads };
+}
+
+// A denied command did not run. Continue the same task once without repeating any work
+// on another backend. Never replay after an unknown tool or a possible side effect.
+export async function agyReadRecovery(run, tools, resume) {
+  if (!run.id || !run.onlyReads || agyUnattended(tools)
+    || !/tool required the "command" permission that headless mode cannot prompt for/i.test(run.error ?? '')) return run;
+  const next = await resume(run.id, '上一条终端命令被拒绝，未执行。继续原任务，改用 read_file。已有足够证据就直接交付。');
+  return {
+    ...next,
+    usage: [...run.usage, ...next.usage],
+    toolCalls: run.toolCalls + next.toolCalls,
+    toolErrors: [...run.toolErrors, ...next.toolErrors],
+  };
 }
 
 async function runAntigravityBackend(backend, ctx) {
@@ -1283,8 +1317,19 @@ async function runAntigravityBackend(backend, ctx) {
   if (!bin) return failure(message('antigravity 没跑起来（找不到 Antigravity CLI：请检查 SPECIALIST_AGY_BIN、家目录默认路径 ~/.local/bin/agy、~/AppData/Local/agy/bin/agy.exe 与 PATH 中的 agy；显式设置 SPECIALIST_AGY_BIN 时不回退查找。装法与配置见 doc/connect.md）', 'antigravity did not start (Antigravity CLI not found: check SPECIALIST_AGY_BIN, ~/.local/bin/agy, ~/AppData/Local/agy/bin/agy.exe and agy on PATH; explicit SPECIALIST_AGY_BIN disables fallback. See doc/connect.md)'));
   const dispatchProblem = ctx.dispatch ? agyDispatchProblem(os.homedir(), agyUnattended(ctx.tools)) : null;
   if (dispatchProblem) return failure(message(`antigravity 没跑起来（这个岗位要派单，但 ${dispatchProblem}）`, `antigravity did not start (this role needs dispatch, but ${dispatchProblem})`));
+  const writingHandoff = process.env.SPECIALIST_SEAT_WRITING_HANDOFF === '1';
+  ctx = { ...ctx, agyEnv: agyEnv(bin, { env: process.env }), writingHandoff, readProfile: writingHandoff ? null : agyReadProfile(ctx) };
   const resumeId = ctx.previous?.kind === 'antigravity' ? ctx.previous.id : null;
-  const run = await agyRun(bin, backend, ctx, resumeId, resumeId ? ctx.resumePrompt : ctx.freshPrompt, true);
+  const prompt = resumeId ? ctx.resumePrompt : ctx.freshPrompt;
+  let first = await agyRun(bin, backend, ctx, resumeId, prompt, true);
+  // Older CLIs can reject the option or name before starting a turn. Never replay work.
+  if (ctx.readProfile && !first.started && !first.usage.length && !first.text &&
+      /unknown agent ["']?specialist-seat-read|unknown flag: --(?:agent|add-dir)|flag provided but not defined: -(?:agent|add-dir)/i.test(first.error ?? '')) {
+    ctx.readProfile = null;
+    first = await agyRun(bin, backend, ctx, resumeId, prompt, true);
+  }
+  const run = ctx.writingHandoff ? first : await agyReadRecovery(first, ctx.tools,
+    (id, correction) => agyRun(bin, backend, ctx, id, correction, true));
   process.stdout.write('\n');
   // agy's input_tokens leave out what was read from the cache, which it counts apart; output includes thinking.
   const mapUsage = (list) => list.filter(Boolean).map((u) => ({
@@ -1359,7 +1404,8 @@ function runPi(opts, ctx, reasons, backend) {
   // backend's session is added here, after the daemon's length check, and on 2026-10-22 one from a long
   // Codex session made this spawn fail with a bare ENAMETOOLONG (seat-handyman-23). The task goes in a
   // file, and so does each system-prompt segment, which seat-runner reads back as a file's content.
-  const task = withBackendNote(ctx.backendNote, handoff ? `${handoff}\n\n---\n\n任务：\n${opts.task}` : opts.task);
+  const brief = handoff ? `${handoff}\n\n---\n\n任务：\n${opts.task}` : opts.task;
+  const task = withBackendNote(ctx.backendNote, [piProjectContext(ctx), brief].filter(Boolean).join('\n\n'));
   const taskFile = path.join(ctx.promptDir, 'pi-task.md');
   const segmentFiles = [];
   try {
@@ -1546,11 +1592,28 @@ async function takeOver({ opts, ctx, plan, roles, preamble, outcome, changes, sn
 
 // How the run's session was loaded (C-1), kept where the last-resort handler at the bottom can reach it.
 let loadMode = null;
+const fallbackUsage = [];
+let finalStartUsage = null;
 
 // Report the index only. The parent already has the trusted plan. A daemon restart
 // may close the channel while the seat is still working, which must not stop it.
 function reportAttempt(plan, backend) {
-  if (process.connected) process.send({ type: 'backend_attempt', index: plan.chain.indexOf(backend) }, () => {});
+  const index = plan.chain.indexOf(backend);
+  if (process.connected) process.send({ type: 'backend_attempt', index }, () => {});
+  saveAttempt(index);
+}
+
+// A disconnected worker can still switch backends. Keep the last index
+// separately from its result, which may be written by the pi child process.
+function saveAttempt(index) {
+  const file = `${process.env.SPECIALIST_SEAT_RESULT}.attempt`;
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ index, previous: fallbackUsage }), 'utf8');
+    fs.renameSync(tmp, file);
+  } catch {
+    try { fs.unlinkSync(tmp); } catch { /* no temporary file */ }
+  }
 }
 
 async function main() {
@@ -1592,15 +1655,20 @@ async function main() {
     }
   }
 
+  const roles = loadRoles(ROOT);
   const ctx = {
     cwd: process.cwd(),
+    scratch: process.cwd() === path.join(ROOT, '.data', 'nowhere'),
     // Where Grok's prompt file goes: the seat's run directory, which holds the result file too.
     promptDir: path.dirname(path.resolve(resultPath)),
     task: opts.task,
     // What Codex, Grok and Claude are sent when they resume the seat's session (see the header).
     resumePrompt: resumeNotice ? `${resumeNotice}\n\n---\n\n${opts.task}` : opts.task,
     writes: opts.tools.includes('write') || opts.tools.includes('edit'),
-    network: opts.network,
+    network: opts.network || Boolean(roles[opts.role]?.grant?.includes('web')),
+    // Server-side search alone must never switch Grok to its workspace sandbox.
+    grokNetwork: opts.network,
+    refiner: roles[opts.role]?.skill_refiner === true,
     tools: opts.tools,
     // R-6: this seat's id (exec.mjs), and whether its role may dispatch (`dispatch` in its whitelist,
     // which the startup gate ties to the role's grant).
@@ -1619,16 +1687,19 @@ async function main() {
   process.env.SPECIALIST_CALLER_SEAT = ctx.seatId ?? '';
   process.env.SPECIALIST_CALLER_DISPATCH = ctx.dispatch ? '1' : '0';
 
-  const roles = JSON.parse(fs.readFileSync(path.join(ROOT, 'roles.json'), 'utf8'));
   // The traces this role's contract makes normal (expected-traces.mjs); the startup gate checked them.
   ctx.expectedTraces = Array.isArray(roles[opts.role]?.expected_traces) ? roles[opts.role].expected_traces : [];
-  const settings = loadSettings(ROOT, Object.keys(roles));
+  const settings = loadSettings(ROOT, roles);
   // C-4: where each backend compacts, for this role: its own setting in roles.json, else the default.
   ctx.compact = Object.fromEntries(KINDS.map((kind) => [kind, compactFor(settings, roles[opts.role], kind)]));
-  // Use the daemon's admission decision. Standalone invocations compute their own.
+  // Validate the one-run override even when the daemon already supplied the plan.
+  const level = normalizeLevel(process.env.SPECIALIST_SEAT_LEVEL);
   const admitted = process.env.SPECIALIST_SEAT_PLAN;
   delete process.env.SPECIALIST_SEAT_PLAN;
-  const plan = admitted ? JSON.parse(admitted) : planFor(opts.role, settings, readChoice(ROOT), { network: opts.network, backends: roles[opts.role]?.backends ?? null, health: readBackendHealth(ROOT) });
+  delete process.env.SPECIALIST_SEAT_LEVEL;
+  const plan = admitted ? JSON.parse(admitted) : planFor(opts.role, settings, readChoice(ROOT), {
+    backends: roles[opts.role]?.backends ?? null, health: readBackendHealth(ROOT), level,
+  });
   const reasons = [...plan.notes];
   const failures = [];
   // A finished main task is written down before the closing question is asked, so a backend that dies
@@ -1706,6 +1777,18 @@ async function main() {
       return;
     }
     if (outcome.failed) {
+      // Usage is cumulative within a Codex session. Carry its verified
+      // delta separately so it is never priced as the next provider.
+      if (backend.kind === 'codex' && outcome.usage.length) {
+        const index = plan.chain.indexOf(backend);
+        const tokens = sumUsage(outcome.usage);
+        if (index === plan.chain.length - 1) {
+          finalStartUsage = { tokens, model: `openai-codex/${backend.model}` };
+        } else {
+          fallbackUsage.push({ index, tokens });
+          saveAttempt(index);
+        }
+      }
       failures.push(outcome.failed);
       reasons.push(outcome.failed);
       continue;
@@ -1745,7 +1828,7 @@ if (isMainModule()) {
       const failureMessage = err && err.message ? err.message : String(err);
       process.stderr.write(`${failureMessage}\n`);
       const resultPath = process.env.SPECIALIST_SEAT_RESULT;
-      if (resultPath) writeResult(resultPath, { error: failureMessage, ...(loadMode ? { load: loadMode } : {}) });
+      if (resultPath) writeResult(resultPath, { error: failureMessage, ...finalStartUsage, ...(loadMode ? { load: loadMode } : {}) });
       process.exit(1);
     },
   );

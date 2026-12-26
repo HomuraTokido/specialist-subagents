@@ -6,6 +6,7 @@ import { activeExperts, archivePlan } from './seat-retention.mjs';
 
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { loadRoles } from './role-config.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +18,6 @@ import { contextTokensFor, sessionPressure } from './session-pressure.mjs';
 import { callerLabel } from './role-contract.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ROLES_FILE = path.join(ROOT, 'roles.json');
 const DB_FILE = process.env.SPECIALIST_SUBAGENTS_DB
   ? path.resolve(process.env.SPECIALIST_SUBAGENTS_DB)
   : path.join(ROOT, '.data', 'ledger.sqlite3');
@@ -996,6 +996,56 @@ export function parseSince(since, lang = language()) {
   return ms;
 }
 
+function readUsage(run, body) {
+  const usage = USAGE_RE_ZH.exec(body) ?? USAGE_RE_EN.exec(body);
+  const model = MODEL_RE.exec(body);
+  // Older ledgers may omit the model on an unverified Codex delta.
+  // Preserve the run for verdict coverage without manufacturing a zero.
+  if (!usage && /无法核实 Codex|Codex usage change could not be verified/.test(body)) {
+    run.usageUnknown = true;
+    run.model = model?.[1] ?? null;
+    run.input = run.cacheRead = run.output = run.real = run.equivalent = null;
+    return;
+  }
+  if (usage) {
+    run.input = Number(usage[1]);
+    run.cacheRead = Number(usage[2]);
+    run.output = Number(usage[3]);
+    run.hasReportedCost = usage[4] !== undefined;
+    run.real = run.hasReportedCost ? Number(usage[4]) : 0;
+  }
+  if (model) {
+    run.model = model[1];
+    const bare = model[1].split('/').pop();
+    // The runner's own equivalent wins when it wrote one: it saw cache writes, the usage line does not.
+    const stated = /(?:按 API 价折合 |API-equivalent )\$([\d.]+)/.exec(body);
+    if (usage && !run.hasReportedCost) {
+      run.equivalent = stated ? Number(stated[1]) : equivalentCost(bare, run);
+    }
+  }
+}
+
+// Each attempt is priced at its own rate, but a run still counts once for
+// verdicts. An unknown delta or an unpriced component cannot be billed as zero.
+function includeFallbacks(run) {
+  if (!run.fallbacks) return;
+  // An attempt can time out after a switch, before its first usage report.
+  // An absent final reading is unknown, even when earlier attempts were priced.
+  const parts = [...run.fallbacks, { ...run }];
+  run.model = parts.map(p => p.model).filter(Boolean).join(' + ') || null;
+  if (parts.some(p => p.usageUnknown || p.hasReportedCost === undefined)) {
+    run.usageUnknown = true;
+    run.input = run.cacheRead = run.output = run.real = run.equivalent = null;
+    return;
+  }
+  for (const key of ['input', 'cacheRead', 'output', 'real']) {
+    run[key] = parts.reduce((sum, part) => sum + part[key], 0);
+  }
+  const priced = parts.every(p => p.hasReportedCost || p.equivalent != null);
+  run.hasReportedCost = priced && parts.some(p => p.hasReportedCost);
+  run.equivalent = priced ? parts.reduce((sum, part) => sum + (part.equivalent ?? 0), 0) : null;
+}
+
 export function costRuns({ since = null } = {}, lang = language()) {
   const sinceMs = since ? parseSince(since, lang) : null;
   const database = conn();
@@ -1004,7 +1054,7 @@ export function costRuns({ since = null } = {}, lang = language()) {
   const byKey = new Map();
   const runs = [];
   const rows = database
-    .prepare("SELECT seq, seat, kind, body, at FROM events WHERE kind IN ('task', 'usage', 'exit', 'verdict') ORDER BY seq")
+    .prepare("SELECT seq, seat, kind, body, at FROM events WHERE kind IN ('task', 'fallback_usage', 'usage', 'exit', 'interrupted', 'verdict') ORDER BY seq")
     .all();
   for (const row of rows) {
     if (row.kind === 'task') {
@@ -1017,35 +1067,14 @@ export function costRuns({ since = null } = {}, lang = language()) {
     const run = current.get(row.seat);
     if (!run) continue;
     const body = String(row.body ?? '');
-    if (row.kind === 'usage') {
-      const usage = USAGE_RE_ZH.exec(body) ?? USAGE_RE_EN.exec(body);
-      const model = MODEL_RE.exec(body);
-      // Older ledgers may omit the model on an unverified Codex delta.
-      // Preserve the run for verdict coverage without manufacturing a zero.
-      if (!usage && /无法核实 Codex|Codex usage change could not be verified/.test(body)) {
-        run.usageUnknown = true;
-        run.model = model?.[1] ?? null;
-        run.input = run.cacheRead = run.output = run.real = run.equivalent = null;
-        continue;
-      }
-      if (usage) {
-        run.input = Number(usage[1]);
-        run.cacheRead = Number(usage[2]);
-        run.output = Number(usage[3]);
-        run.hasReportedCost = usage[4] !== undefined;
-        run.real = run.hasReportedCost ? Number(usage[4]) : 0;
-      }
-      if (model) {
-        run.model = model[1];
-        const bare = model[1].split('/').pop();
-        // The runner's own equivalent wins when it wrote one: it saw cache writes, the usage line does not.
-        const stated = /(?:按 API 价折合 |API-equivalent )\$([\d.]+)/.exec(body);
-        if (usage && !run.hasReportedCost) {
-          run.equivalent = stated ? Number(stated[1]) : equivalentCost(bare, run);
-        }
-      }
-    } else if (row.kind === 'exit') {
-      run.exit = body;
+    if (row.kind === 'fallback_usage') {
+      const attempt = { at: run.at };
+      readUsage(attempt, body);
+      (run.fallbacks ??= []).push(attempt);
+    } else if (row.kind === 'usage') {
+      readUsage(run, body);
+    } else if (row.kind === 'exit' || row.kind === 'interrupted') {
+      run.exit = row.kind === 'interrupted' ? 'interrupted' : body;
     } else if (row.kind === 'verdict') {
       // A verdict that names its run (recordSeatVerdict's `run`) goes to that run, not to the newest one.
       const mark = VERDICT_RUN_MARK.exec(body);
@@ -1053,6 +1082,7 @@ export function costRuns({ since = null } = {}, lang = language()) {
       if (target) target.verdict = mark ? mark[1] : body.split(/[:：]/)[0];
     }
   }
+  for (const run of runs) includeFallbacks(run);
   return sinceMs === null ? runs : runs.filter((run) => Date.parse(run.at) >= sinceMs);
 }
 
@@ -1142,7 +1172,7 @@ export function costReportText({ since = null } = {}, lang = language()) {
 // leaves the old id behind as a phantom: a card on the wall with no contract and nothing to run,
 // which is exactly what happened the first time this rename was tried.
 function syncRoles(database) {
-  const roles = JSON.parse(fs.readFileSync(ROLES_FILE, 'utf8'));
+  const roles = loadRoles(ROOT);
   const at = now();
   const stmt = database.prepare(
     `INSERT INTO roles (id, spec, updated_at) VALUES (?, ?, ?)
@@ -1677,30 +1707,92 @@ export function superviseSeat(seat, on = true) {
   else supervised.delete(seat);
 }
 
+// As in runFacts, cancellation takes precedence over timeout. A seat can be reused,
+// so neither a previous stop nor one after the next task belongs to this run.
+export function stoppedRunState(seat, taskSeq) {
+  if (!Number.isSafeInteger(taskSeq) || taskSeq <= 0) return null;
+  const stop = conn().prepare(`
+    SELECT kind FROM events
+    WHERE seat = ? AND seq > ? AND kind IN ('cancelled', 'timeout')
+      AND seq < COALESCE((SELECT MIN(seq) FROM events WHERE seat = ? AND kind = 'task' AND seq > ?), 9223372036854775807)
+    ORDER BY kind = 'cancelled' DESC LIMIT 1
+  `).get(seat, taskSeq, seat, taskSeq);
+  return stop?.kind ?? null;
+}
+
+// Only startup can distinguish a stranded admission from a daemon still preparing
+// to spawn. A task event precedes both the first Git await and the runs insert.
+export function unsupervisedRuns({ startup = false } = {}) {
+  return conn().prepare(`
+    SELECT id, state, pid, (SELECT MAX(seq) FROM events WHERE seat = seats.id AND kind = 'task') AS taskSeq
+    FROM seats WHERE state = 'running' OR (? AND state = 'open')
+  `).all(startup ? 1 : 0).filter((row) => !supervised.has(row.id) && (row.state === 'running' || row.taskSeq !== null));
+}
+
+// The supervisor brackets spawn with local timestamps. Old ledgers only
+// have an upper bound: the process must predate the last seat update.
+export function workerWindow(seat, pid) {
+  const event = conn().prepare(`
+    SELECT body FROM events WHERE seat = ? AND kind = 'worker_start'
+    AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE seat = ? AND kind = 'task'), 0)
+    ORDER BY seq DESC LIMIT 1
+  `).get(seat, seat);
+  if (event) {
+    try {
+      const saved = JSON.parse(event.body);
+      if (saved?.pid === pid && Number.isFinite(saved.earliest) && Number.isFinite(saved.latest)) return saved;
+    } catch { /* fall back to the ledger timestamp */ }
+  }
+  return { latest: Date.parse(seatById(seat)?.updated_at) };
+}
+
+// A failed adoption can report back asynchronously. Recheck ownership and the
+// task under the same write lock as all three ledger changes. Never fall back to
+// individual writes here: a second restart must see either all or none of them.
+export function settleOrphan({ id: seat, state, pid, taskSeq }, reason, { workerGone = false } = {}) {
+  return inTransaction(() => {
+    const database = conn();
+    const row = database.prepare('SELECT state, pid, fork, parent FROM seats WHERE id = ?').get(seat);
+    if (!row || !isBusy(row) || row.state !== state || row.pid !== pid || supervised.has(seat)) return null;
+    if (state === 'running' && !workerGone && pidAlive(pid)) return null;
+    if ((latestTask(seat)?.seq ?? null) !== taskSeq || (state === 'open' && taskSeq === null)) return null;
+
+    // A crash can also land between the ordinary exit event and the state write.
+    const end = database.prepare(`
+      SELECT kind, body FROM events WHERE seat = ? AND seq > ? AND kind IN ('exit', 'interrupted')
+      ORDER BY seq DESC LIMIT 1
+    `).get(seat, taskSeq ?? 0);
+    let outcome = stoppedRunState(seat, taskSeq);
+    if (!outcome && end?.kind === 'exit') outcome = end.body === '0' ? 'done' : 'failed';
+    if (!outcome) {
+      outcome = 'interrupted';
+      if (!end) recordEvent({ seat, kind: 'interrupted', body: reason });
+    }
+    database.prepare('UPDATE runs SET ended_at = ?, state = ? WHERE seat = ? AND task_seq IS ? AND ended_at IS NULL')
+      .run(now(), outcome, seat, taskSeq);
+    if (isFork(row)) {
+      closeSeat({ seat, reason: message(`分身结束（${outcome}），记录归入 ${row.parent}`, `Fork ended (${outcome}), records filed under ${row.parent}`) });
+    } else {
+      const seatState = outcome === 'cancelled' ? 'done' : outcome === 'timeout' ? 'failed' : outcome;
+      setSeatState({ seat, state: seatState });
+    }
+    return outcome;
+  }, { required: true });
+}
+
 // A seat's runtime is a child of whichever daemon spawned it, so a daemon that was restarted owns
 // none of the seats its predecessor left behind (until it adopts them at startup): that child can
 // die with nobody watching, and the ledger would keep saying "running" until the next restart
 // happened to sweep it. Reading the ledger therefore reconciles first — a running seat whose pid is
-// gone is interrupted, with an event saying why, unless this process is supervising it. Cost: one
+// gone is settled from its events or interrupted, unless this process is supervising it. Cost: one
 // process probe per running seat per read; the alternative is a ledger that lies about work, which
 // is worse than a few syscalls.
 export function reconcileRunning() {
-  const database = conn();
-  const rows = database.prepare("SELECT id, pid FROM seats WHERE state = 'running'").all();
   const flipped = [];
-  for (const row of rows) {
-    if (supervised.has(row.id)) continue;
-    const pid = row.pid === null || row.pid === undefined ? null : Number(row.pid);
-    if (pid !== null && pidAlive(pid)) continue;
-    setSeatState({ seat: row.id, state: 'interrupted' });
-    // The run's row is finished with the seat: a run nobody will settle must not stay open in the runs table.
-    conn().prepare("UPDATE runs SET ended_at = ?, state = 'interrupted' WHERE seat = ? AND ended_at IS NULL").run(now(), row.id);
-    recordEvent({
-      seat: row.id,
-      kind: 'interrupted',
-      body: pid === null ? 'no runtime pid recorded' : `runtime pid ${pid} is gone`,
-    });
-    flipped.push(row.id);
+  for (const row of unsupervisedRuns()) {
+    if (pidAlive(row.pid)) continue;
+    const reason = row.pid === null ? 'no runtime pid recorded' : `runtime pid ${row.pid} is gone`;
+    if (settleOrphan(row, reason)) flipped.push(row.id);
   }
   return flipped;
 }
@@ -1721,20 +1813,30 @@ export function activeExpertCount() {
 // Retire a seat. This only rewrites the row: stopping a running runtime is exec.mjs's closeSeatNow,
 // which kills the process tree first and then calls this.
 export function closeSeat({ seat, reason = null } = {}, lang = language()) {
-  const database = conn();
-  seatOrThrow(database, seat);
-  const at = now();
-  database
-    .prepare('UPDATE seats SET state = ?, updated_at = ?, closed_at = ? WHERE id = ?')
-    .run('closed', at, at, seat);
-  // L-2 (2026-10-11): every retirement leaves a 'close' event with the reason it was retired. Before,
-  // a reason-less close wrote nothing, so an archived expert (and a merged one) left no trace of why it
-  // went. With no reason the body says so, rather than the event being skipped.
-  const text = reason === null || reason === undefined || String(reason).trim() === ''
-    ? message('未说明原因', 'No reason given', lang)
-    : String(reason);
-  recordEvent({ seat, kind: 'close', body: text });
-  return seatRow(database.prepare('SELECT * FROM seats WHERE id = ?').get(seat));
+  return inTransaction(() => {
+    const database = conn();
+    seatOrThrow(database, seat);
+    const at = now();
+    // Closing a cancelled seat is final even if the old role disappeared
+    // and no runner can finish it. Do this before removing it from recovery.
+    const task = latestTask(seat);
+    const stopped = task && stoppedRunState(seat, task.seq);
+    if (stopped) {
+      database.prepare('UPDATE runs SET ended_at = ?, state = ? WHERE seat = ? AND task_seq = ? AND ended_at IS NULL')
+        .run(at, stopped, seat, task.seq);
+    }
+    database
+      .prepare('UPDATE seats SET state = ?, updated_at = ?, closed_at = ? WHERE id = ?')
+      .run('closed', at, at, seat);
+    // L-2 (2026-10-11): every retirement leaves a 'close' event with the reason it was retired. Before,
+    // a reason-less close wrote nothing, so an archived expert (and a merged one) left no trace of why it
+    // went. With no reason the body says so, rather than the event being skipped.
+    const text = reason === null || reason === undefined || String(reason).trim() === ''
+      ? message('未说明原因', 'No reason given', lang)
+      : String(reason);
+    recordEvent({ seat, kind: 'close', body: text });
+    return seatRow(database.prepare('SELECT * FROM seats WHERE id = ?').get(seat));
+  }, { required: true });
 }
 
 // L-1: ask exec.mjs to prepend this hand-off document to the seat's NEXT task, exactly once.
@@ -1986,12 +2088,13 @@ export function expertRecords(expert, { limit = 10 } = {}) {
 // the function. If the transaction cannot be opened the function still runs, one commit per write as
 // before: losing the batching is better than losing the lines.
 let inTx = false;
-export function inTransaction(fn) {
+export function inTransaction(fn, { required = false } = {}) {
   if (inTx) return fn();
   const database = conn();
   try {
     database.exec('BEGIN IMMEDIATE');
-  } catch {
+  } catch (err) {
+    if (required) throw err;
     return fn();
   }
   inTx = true;
@@ -2407,7 +2510,12 @@ export function runSummary({ seat = null, run = null, budget = REPORT_BUDGET_DEF
       status,
       latest: isLatest,
       attempts: events.filter(e => e.kind === 'backend_attempt').map(e => e.body),
-      usage: lastOf('usage')?.body ?? null,
+      usage: [
+        ...events.filter(e => e.kind === 'fallback_usage').map(e => e.body),
+        lastOf('usage')?.body ?? (lastOf('fallback_usage') && ended
+          ? message('最后一次尝试没有用量记录，本单总用量未知。', 'Final attempt usage missing. Total usage is unknown.', lang)
+          : null),
+      ].filter(Boolean).join('\n') || null,
       verdict,
       backlog: backlog ? backlog.slice(0, 1500) : null,
       backlog_items: backlog ? backlogItems(backlog) : 0,
@@ -2637,7 +2745,8 @@ export function wallView({ recent = WALL_RECENT_RUNS, role = null, lang = langua
 // service is the one caller that may use them. `skill` (2026-10-01) is a run's record of which skill
 // version it carried (I4); a hand-written one would tie a difficulty to a version the run never saw.
 // `contract` (2026-10-01) is the same record for the role contract.
-export const RESERVED_EVENT_KINDS = ['task', 'usage', 'exit', 'verdict', 'runner', 'stdout', 'stderr', 'error', 'skill', 'contract', 'backend_attempt'];
+export const RESERVED_EVENT_KINDS = ['task', 'usage', 'exit', 'verdict', 'runner', 'stdout', 'stderr', 'error', 'skill', 'contract', 'backend_attempt',
+  'worker_start', 'fallback_usage', 'cancelled', 'timeout', 'interrupted', 'context_window', 'handoff', 'backlog', 'load', 'takeover'];
 
 export function recordEvent({ seat, kind, body = null } = {}) {
   if (!kind) throw new Error('recordEvent: kind is required');

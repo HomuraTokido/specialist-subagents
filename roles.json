@@ -2,7 +2,7 @@
   "product": {
     "title": "Product",
     "contract": "roles/product.md",
-    "contract_version": "1.0.0",
+    "contract_version": "1.1.0",
     "tier": "presets",
     "grant": [
       "read"
@@ -81,7 +81,7 @@
   "web_researcher": {
     "title": "Web Researcher",
     "contract": "roles/web_researcher.md",
-    "contract_version": "1.4.1",
+    "contract_version": "1.4.3",
     "tier": "presets",
     "expert_by": "domain",
     "grant": [
@@ -100,7 +100,8 @@
       }
     ],
     "backend_notes": {
-      "antigravity": "（服务按后端追加的说明）你跑在 Antigravity 上，有一个自带工具 search_web，走的是 Google 搜索。搜索先用 search_web，它报错或没有结果时再用合同里的 web-search.mjs。search_web 返回的链接是 vertexaisearch.cloud.google.com/grounding-api-redirect/… 这种跳转地址，不是原页：交回的链接必须是原页地址，读原文、取原句仍然用 tvly extract；先解析出原页地址（例如 curl -sI 看 Location），再对原页 extract。"
+      "antigravity": "（服务按后端追加的说明）你跑在 Antigravity 上，有一个自带工具 search_web，走的是 Google 搜索。搜索先用 search_web，它报错或没有结果时再用合同里的 web-search.mjs。search_web 返回的链接是 vertexaisearch.cloud.google.com/grounding-api-redirect/… 这种跳转地址，不是原页：交回的链接必须是原页地址，读原文、取原句仍然用 tvly extract；先解析出原页地址（例如 curl -sI 看 Location），再对原页 extract。",
+      "codex": "Codex 的联网岗位使用原生 web_search 搜索和打开来源，标明查证日期、链接及未能直接核对的内容。无需为联网向 shell 额外授权。"
     },
     "spawn": {
       "command": "node",
@@ -116,7 +117,7 @@
         "--append-system-prompt",
         "roles/web_researcher.md",
         "--append-system-prompt",
-        "联网有两条路。搜索用 node {root}/tools/web-search.mjs \"<查询>\"（可加 --count N、--freshness day|week|month|year）：先用 Tavily，Tavily 失败或额度用尽时自动换 Brave，输出 Markdown 的标题、链接、日期和摘要。读网页原文、看站点结构用 tvly：tvly extract <url>、tvly map <站点>、tvly crawl <站点>，输出是 JSON，链接和摘录要从里面取。任何联网命令报额度用尽、超出套餐、HTTP 401/403/432 这类错误，都不会因为等待而恢复：不要 sleep 后重试，立刻停下，在回复里说明哪条路不可用、已经查到了什么。除了这两条没有别的联网手段，不要假装联网。",
+        "以下本地联网说明仅用于非 Codex 后端。联网有两条路。搜索用 node {root}/tools/web-search.mjs \"<查询>\"（可加 --count N、--freshness day|week|month|year）：先用 Tavily，Tavily 失败或额度用尽时自动换 Brave，输出 Markdown 的标题、链接、日期和摘要。读网页原文、看站点结构用 tvly：tvly extract <url>、tvly map <站点>、tvly crawl <站点>，输出是 JSON，链接和摘录要从里面取。任何联网命令报额度用尽、超出套餐、HTTP 401/403/432 这类错误，都不会因为等待而恢复：不要 sleep 后重试，立刻停下，在回复里说明哪条路不可用、已经查到了什么。除了这两条没有别的联网手段，不要假装联网。",
         "--append-system-prompt",
         "{skill}",
         "--append-system-prompt",
@@ -183,7 +184,7 @@
   "tester": {
     "title": "Tester",
     "contract": "roles/tester.md",
-    "contract_version": "1.1.0",
+    "contract_version": "1.1.1",
     "tier": "presets",
     "grant": [
       "read",

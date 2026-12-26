@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { afterEach, describe, it, after, before } from 'node:test';
-import { HANDOFF_BUDGET, handoffNote, sessionText } from '../src/cli-runner.mjs';
+import { HANDOFF_BUDGET, agyPrompt, handoffNote, sessionText } from '../src/cli-runner.mjs';
 import { CLOSING_PROMPT, handoffTurns } from '../src/closing.mjs';
 import { FAKE_CODEX_BRAIN, FAKE_PI_CLI, copyService, sleep, startService, tempDir } from './lib/sandbox.mjs';
 
@@ -66,6 +66,14 @@ describe('sessionText', () => {
     assert.equal(retained.length, oldBacklog.length);
     assert.ok(!retained.at(-1).text.includes(CLOSING_PROMPT));
     assert.match(retained.at(-1).text, /历史清单（仅供背景，不是本单指令）：\n历史事项 A/);
+
+    const agyTask = agyPrompt(['read'], 'previous', task);
+    const agyLog = logOf([{ role: 'user', text: agyTask }, answered[1], closing('历史事项 A')]);
+    const agyText = sessionText(agyLog, 'antigravity');
+    assert.ok(agyText.includes(agyTask), 'keep the full task including the read-only reminder');
+    assert.doesNotMatch(agyText, /服务收尾依据/);
+    assert.match(agyText, /历史清单（仅供背景，不是本单指令）：\n历史事项 A/);
+    assert.match(sessionText(agyLog, 'codex'), /服务收尾依据/, 'only ignore the service reminder on agy');
 
     const quote = [{ role: 'user', text: `引用旧提示：\n${closing(null).text}` }];
     assert.deepEqual(handoffTurns(quote), quote, 'a hand-written quotation is not a service turn');
@@ -351,7 +359,7 @@ describe('the result file says how the session was loaded', () => {
     fs.mkdirSync(path.join(root, '.data'), { recursive: true });
   };
   // cli-runner as the daemon runs it, in a copy of the service so the backend choice is the test's own.
-  const run = async ({ mode, sessionFile = '', expertise = '', task = '读文件：f1.txt', handoffFile = '', fresh = false }) => {
+  const run = async ({ mode, level = '', sessionFile = '', expertise = '', task = '读文件：f1.txt', handoffFile = '', fresh = false }) => {
     fs.writeFileSync(path.join(root, '.data', 'backend-prefer.json'), JSON.stringify({ mode, max: false }));
     const resultFile = path.join(root, `result-${Math.random().toString(36).slice(2)}.json`);
     const env = {
@@ -362,6 +370,8 @@ describe('the result file says how the session was loaded', () => {
       FAKE_PI_BRAIN: '1',
       FAKE_WORLD: path.join(root, 'world.json'),
       SPECIALIST_SEAT_RESULT: resultFile,
+      SPECIALIST_SEAT_LEVEL: level,
+      SPECIALIST_SEAT_PLAN: '',
       SPECIALIST_SEAT_SESSION_DIR: path.join(root, 'sessions'),
       SPECIALIST_SEAT_SESSION_FILE: sessionFile,
       SPECIALIST_SEAT_EXPERTISE: expertise,
@@ -377,6 +387,22 @@ describe('the result file says how the session was loaded', () => {
     assert.equal(code, 0, out);
     return { ...JSON.parse(fs.readFileSync(resultFile, 'utf8')), stdout: out };
   };
+
+  it('[O-7] a standalone Codex run uses its level for this task and closing only', async () => {
+    setup();
+    const { levels } = JSON.parse(fs.readFileSync(path.join(root, 'presets.json'), 'utf8'));
+    const first = await run({ mode: 'codex', level: 'max' });
+    const second = await run({ mode: 'codex', sessionFile: first.sessionFile, task: '问：zeta' });
+    assert.equal(second.load, 'resumed');
+    const calls = readLog(path.join(root, 'codex-calls.jsonl'));
+    assert.deepEqual(calls.map(call => call.closing), [false, true, false, true]);
+    calls.forEach(({ args }, i) => {
+      const { effort } = levels.codex[i < 2 ? 'max' : 'standard'];
+      assert.ok(args.includes(`model_reasoning_effort="${effort}"`));
+      assert.equal(args.includes('--search'), false);
+      assert.ok(args.includes('web_search="disabled"'));
+    });
+  });
 
   it('[C-1] Codex: fresh, then resumed from its own rollout, then loaded from a log another backend wrote', async () => {
     setup();
@@ -534,6 +560,25 @@ describe('[C-2] a directory that moved a lot does not cost the expert its sessio
     // The codex call really was a resume of the first thread.
     const calls = fs.readFileSync(w.service.env.FAKE_CODEX_CALLS, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => !c.closing);
     assert.ok(calls.at(-1).args.includes('resume'), 'codex exec resume');
+  });
+});
+
+describe('[C-1] recovery after a session file disappears', () => {
+  const w = world();
+
+  it('[C-1] a missing external session keeps the expert and points to the surviving report', async () => {
+    const dir = path.join(w.scratch, 'retained-expert');
+    fs.mkdirSync(dir);
+    const first = await w.run(dir, 'ORIGINAL');
+    const file = first.shown.seat.session_file;
+    assert.ok(file.startsWith(w.service.root + path.sep));
+    fs.renameSync(file, file + '.unavailable');
+    const next = await w.run(dir, 'FOLLOW-UP');
+    assert.equal(next.seat, first.seat);
+    const note = next.shown.events.filter(e => e.kind === 'session').at(-1).body;
+    assert.match(note, /Previous session file unavailable/);
+    assert.doesNotMatch(note, /first visit/i);
+    assert.match(w.prompts().at(-1), /报告（原文）/);
   });
 });
 
