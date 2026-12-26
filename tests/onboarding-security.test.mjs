@@ -122,7 +122,7 @@ describe('optional pi and onboarding', () => {
     const root = tempDir('ssa-onboarding-');
     const logs = [];
     const options = {
-      root, env: {}, runtimePath: path.join(root, 'pi.js'), commandExists: () => false,
+      root, env: { SPECIALIST_SUBAGENTS_LANG: 'en' }, runtimePath: path.join(root, 'pi.js'), commandExists: () => false,
       log: (text) => logs.push(text),
     };
     try { await run(options, logs); } finally { fs.rmSync(root, { recursive: true, force: true }); }

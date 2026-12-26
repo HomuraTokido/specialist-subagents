@@ -11,6 +11,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Portable assertions quote English diagnostics. Neither the developer's
+// shell nor checkout preferences should select the language of a fixture.
+// Language tests override this explicitly, including an unset preference.
+process.env.SPECIALIST_SUBAGENTS_LANG = 'en';
+
 export const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const FAKE_CODEX = path.join(REPO, 'tests', 'fakes', 'fake-codex.mjs');
 export const FAKE_CODEX_BRAIN = path.join(REPO, 'tests', 'fakes', 'fake-codex-brain.mjs');
@@ -56,6 +61,7 @@ export function isolatedEnv(root, extra = {}) {
   for (const key of Object.keys(env)) if (key.startsWith('SPECIALIST_')) delete env[key];
   return {
     ...env,
+    SPECIALIST_SUBAGENTS_LANG: 'en',
     HOME: home,
     USERPROFILE: home,
     CODEX_HOME: path.join(home, '.codex'),

@@ -6,7 +6,9 @@ import { it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { archivePlan } from '../src/seat-retention.mjs';
 import { readPreferences } from '../src/options.mjs';
-import { copyService, REPO, tempDir } from './lib/sandbox.mjs';
+import { copyService, REPO, startService, tempDir } from './lib/sandbox.mjs';
+import { startMcp } from './lib/mcp.mjs';
+import { spawnSync } from 'node:child_process';
 
 function directory(t) {
   const root = tempDir('ssa-preferences-');
@@ -96,4 +98,35 @@ it('[R-1] each checkout can keep its own language and clients can override it', 
     assert.equal(resolveLang({ SPECIALIST_SUBAGENTS_LANG: 'zh-CN' }), 'zh');
     assert.equal(resolveLang({ SPECIALIST_SUBAGENTS_LANG: 'en' }), 'en');
   }
+});
+
+it('[R-1] a Chinese checkout serves the web UI, CLI and MCP in Chinese unless overridden', async () => {
+  const service = await startService({
+    env: { SPECIALIST_SUBAGENTS_LANG: undefined },
+    prepare(root) {
+      fs.cpSync(path.join(REPO, 'bin'), path.join(root, 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'preferences.json'), JSON.stringify({ language: 'zh' }));
+    },
+  });
+  try {
+    for (const [suffix, expected] of [['', 'zh'], ['?lang=en', 'en']]) {
+      const page = await fetch(service.base + '/settings' + suffix, { signal: AbortSignal.timeout(10000) });
+      assert.equal(page.status, 200);
+      assert.ok((await page.text()).includes(`<html lang="${expected}">`));
+    }
+    for (const [env, expected] of [[{}, /用法/], [{ SPECIALIST_SUBAGENTS_LANG: 'en' }, /Usage/]]) {
+      const cli = spawnSync(process.execPath, ['bin/specialist-subagents.mjs', '--help'], {
+        cwd: service.root, env: { ...service.env, ...env }, encoding: 'utf8', windowsHide: true, timeout: 10000,
+      });
+      assert.equal(cli.status, 0, cli.stderr);
+      assert.match(cli.stdout + cli.stderr, expected);
+      const client = startMcp(service, env);
+      try {
+        await client.init({ name: 'fixture' });
+        const tools = (await client.request('tools/list')).result.tools;
+        const start = tools.find(item => item.name === 'seat_start');
+        assert.match(start.description, env.SPECIALIST_SUBAGENTS_LANG ? /Each role's skill_loop/ : /岗位的 skill_loop/);
+      } finally { await client.close(); }
+    }
+  } finally { await service.stop(); }
 });
