@@ -563,6 +563,25 @@ describe('[C-2] a directory that moved a lot does not cost the expert its sessio
   });
 });
 
+describe('[C-1] recovery after a session file disappears', () => {
+  const w = world();
+
+  it('[C-1] a missing external session keeps the expert and points to the surviving report', async () => {
+    const dir = path.join(w.scratch, 'retained-expert');
+    fs.mkdirSync(dir);
+    const first = await w.run(dir, 'ORIGINAL');
+    const file = first.shown.seat.session_file;
+    assert.ok(file.startsWith(w.service.root + path.sep));
+    fs.renameSync(file, file + '.unavailable');
+    const next = await w.run(dir, 'FOLLOW-UP');
+    assert.equal(next.seat, first.seat);
+    const note = next.shown.events.filter(e => e.kind === 'session').at(-1).body;
+    assert.match(note, /Previous session file unavailable/);
+    assert.doesNotMatch(note, /first visit/i);
+    assert.match(w.prompts().at(-1), /报告（原文）/);
+  });
+});
+
 describe('[C-5] the expert is told where its records are', () => {
   const w = world();
 

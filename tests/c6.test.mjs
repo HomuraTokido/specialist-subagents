@@ -126,6 +126,34 @@ it('[O-5] prices failed attempts separately but counts one task and one verdict'
   } finally { ctx.cleanup(); }
 });
 
+it('[O-5] earlier readings never turn an unmetered final attempt into a priced run', async () => {
+  const ctx = await loadStore();
+  try {
+    const { store } = ctx;
+    const seat = store.openSeat({ role: 'explorer' }).seat;
+    const push = (kind, body) => store.recordEvent({ seat, kind, body });
+    for (const stop of ['timeout', 'cancelled']) {
+      const { seq } = push('task', stop);
+      push('fallback_usage', usage(800, 200, 50, null, 'openai-codex/gpt-6-astra'));
+      push(stop, 'stopped after fallback');
+      push('exit', 'null');
+      push('verdict', 'accepted');
+      const run = store.costRuns().at(-1);
+      assert.equal(run.usageUnknown, true);
+      assert.equal(run.equivalent, null);
+      assert.equal(run.real, null);
+      assert.equal(run.input, null);
+      assert.match(store.runSummary({ seat, run: seq }, 'en').run.usage, /openai-codex.*\n.*Total usage is unknown/);
+    }
+    assert.match(store.costReportText({}, 'en'), /2 run\(s\) with unknown usage/);
+    // A genuine zero measurement is different from no measurement at all.
+    push('task', 'reported zero');
+    push('fallback_usage', usage(800, 200, 50, null, 'openai-codex/gpt-6-astra'));
+    push('usage', usage(0, 0, 0, '0.0000', 'deepseek/other'));
+    assert.equal(store.costRuns().at(-1).equivalent, 0.0107);
+  } finally { ctx.cleanup(); }
+});
+
 it('excludes unpriced accepted runs while preserving reported amounts and known zeroes', async () => {
   const ctx = await loadStore();
   try {

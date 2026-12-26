@@ -358,7 +358,7 @@ export function handoffNote(previousSession, expertise, kind = null, handoffFile
   }
   const reason = previousSession
     ? '上一段会话是用另一个模型跑的，接不上'
-    : '上一段会话没有沿用（这个目录自上次以来改动很大，或那段会话的记录文件已经不在了）';
+    : '上一段会话没有沿用（没有可供续接的会话文件）';
   const lines = [`（服务消息）你是这个目录的常驻专家，但${reason}，这是一个新会话。`];
   if (expertise) lines.push(`你上次留下的专长说明：\n${expertise}`);
   if (previousSession) lines.push(`上一段会话的完整记录在 ${previousSession}，需要时可以读，不需要就别读。`);
@@ -1593,6 +1593,7 @@ async function takeOver({ opts, ctx, plan, roles, preamble, outcome, changes, sn
 // How the run's session was loaded (C-1), kept where the last-resort handler at the bottom can reach it.
 let loadMode = null;
 const fallbackUsage = [];
+let finalStartUsage = null;
 
 // Report the index only. The parent already has the trusted plan. A daemon restart
 // may close the channel while the seat is still working, which must not stop it.
@@ -1780,8 +1781,13 @@ async function main() {
       // delta separately so it is never priced as the next provider.
       if (backend.kind === 'codex' && outcome.usage.length) {
         const index = plan.chain.indexOf(backend);
-        fallbackUsage.push({ index, tokens: sumUsage(outcome.usage) });
-        saveAttempt(index);
+        const tokens = sumUsage(outcome.usage);
+        if (index === plan.chain.length - 1) {
+          finalStartUsage = { tokens, model: `openai-codex/${backend.model}` };
+        } else {
+          fallbackUsage.push({ index, tokens });
+          saveAttempt(index);
+        }
       }
       failures.push(outcome.failed);
       reasons.push(outcome.failed);
@@ -1822,7 +1828,7 @@ if (isMainModule()) {
       const failureMessage = err && err.message ? err.message : String(err);
       process.stderr.write(`${failureMessage}\n`);
       const resultPath = process.env.SPECIALIST_SEAT_RESULT;
-      if (resultPath) writeResult(resultPath, { error: failureMessage, ...(loadMode ? { load: loadMode } : {}) });
+      if (resultPath) writeResult(resultPath, { error: failureMessage, ...finalStartUsage, ...(loadMode ? { load: loadMode } : {}) });
       process.exit(1);
     },
   );

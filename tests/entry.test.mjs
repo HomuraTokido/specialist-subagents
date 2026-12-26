@@ -530,7 +530,7 @@ await describe('[O-7] per-run tier', { concurrency: false }, async () => {
     const moved = planFor('tester', settings, best, { health, nowMs: 0, level: 'max' });
     assert.equal(moved.chain[0].kind, 'grok');
     assert.ok(moved.chain.every(step => step.level === 'max'));
-    const options = { network: true, level: 'max' };
+    const options = { network: true, level: 'max', env: { PATH: '' } };
     const web = planFor('web_researcher', settings, best, options);
     assert.deepEqual(web.chain.map(step => step.kind), ['antigravity', 'codex', 'grok', 'claude', 'deepseek']);
     assert.ok(web.chain.every(step => step.level === 'max'));

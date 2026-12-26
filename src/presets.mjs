@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { geminiKeyAvailable } from './agy-env.mjs';
+import { hwikiAvailable } from './hwiki-availability.mjs';
 import { defaultLanguage, KINDS, LEVELS, rolePreferences } from './options.mjs';
 import { loadRoles } from './role-config.mjs';
 
@@ -627,14 +628,29 @@ export function codexQuotaText(quota, nowMs = null, lang = language()) {
   return parts.join(message('，', ', ', lang));
 }
 
-// Codex supports native web search, so network roles use the same backend selection.
+// Codex supports native web search. When hwiki is installed, web_researcher
+// also needs to write an ai-note outside the workspace. Neither read-only
+// Codex nor workspace-limited Grok can guarantee that write.
 // backends (R-6, 2026-10-21): a role that may run only on some backends (roles.json `backends`, in
 // the role's own order) walks that list instead of the settings' order, never reaches a backend
 // outside it, and ends wherever the list ends. A wall button for a backend outside it is said to be
 // skipped, and the role starts from its own list.
-export function planFor(role, settings, choice, { backends = null, health = null, nowMs = Date.now(), level: requestedLevel = null } = {}) {
+export function planFor(role, settings, choice, {
+  backends = null, health = null, nowMs = Date.now(), level: requestedLevel = null, env = process.env,
+} = {}) {
   const overrideLevel = normalizeLevel(requestedLevel);
-  const allowed = Array.isArray(backends) && backends.length ? backends.filter((kind) => KINDS.includes(kind)) : null;
+  const needsHwiki = role === 'web_researcher' && hwikiAvailable(env);
+  let allowed = Array.isArray(backends) && (backends.length || needsHwiki)
+    ? backends.filter((kind) => KINDS.includes(kind)) : null;
+  if (needsHwiki) {
+    allowed = (allowed ?? settings.order).filter((kind) => kind !== 'codex' && kind !== 'grok');
+    if (!allowed.length) {
+      return { chain: [], notes: [message(
+        'web_researcher 需要写回 Hwiki 笔记，但该岗位允许的后端都无法保证写回。请调整该岗位的后端名单。',
+        'web_researcher needs to write notes to Hwiki. No allowed backend can guarantee this write. Review the backend list for this role.',
+      )] };
+    }
+  }
   const order = allowed ?? settings.order;
   const own = settings.best[role] ?? { kind: order[0], level: 'standard' };
   let first;
@@ -659,6 +675,10 @@ export function planFor(role, settings, choice, { backends = null, health = null
     label += message(`；本单按要求用${level === 'max' ? '大消耗档（max）' : '标准档（standard）'}`, `. Using ${level} for this dispatch only`);
   }
   const notes = [label];
+  if (needsHwiki) notes.push(message(
+    '联网研究需要写回 Hwiki 笔记，已排除 Codex 和 Grok。',
+    'Web research requires writing notes to Hwiki, so Codex and Grok are excluded.',
+  ));
   const rawKinds = [];
   for (const kind of [first, ...order.filter((k) => k !== first)]) {
     rawKinds.push(kind);

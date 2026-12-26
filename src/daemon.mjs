@@ -192,6 +192,7 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     notes: [message('自动交接沿用原任务', 'Automatic hand-off on the original backend')],
     resumeFile: continuation.sessionFile,
   } : dispatchPlan(role, level);
+  if (plan?.chain.length === 0) throw new Error(plan.notes.join(' '));
   let seat = null;
   let opened = null;
   inFlight += 1;

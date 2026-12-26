@@ -24,6 +24,8 @@
 
 ### Fixed
 
+- Missing usage from the final backend keeps a run out of priced totals. An unavailable session file now points to surviving records.
+- Windows recovery hints recognize the login shortcut and show `-Install`. Web research checks whether Hwiki write-back is needed before choosing a backend.
 - Recovery reconciles incomplete runs and persisted cancellations, checks worker start times and resumes the actual hand-off model. Wait hints use the dispatched run ID.
 - Codex fallback usage retains its own price. Disabled skills are withdrawn on resume, and Codex effort restrictions also apply when saving settings.
 - Grok discovery now agrees across setup, model lists and dispatch. HTTP requests above 1 MiB return 413.

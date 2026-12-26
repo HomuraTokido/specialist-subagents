@@ -111,6 +111,26 @@ async function ensureDaemon() {
 const DAEMON_LOG = path.join(ROOT, '.data', 'daemon.log');
 const CLI_FILE = path.join(ROOT, 'bin', 'specialist-subagents.mjs');
 
+export function windowsWatchdogNote({ startup, root, lang, exists }) {
+  // Only the exact login entries count. The installer keeps disabled copies alongside them.
+  const entry = ['specialist-subagents-watchdog.lnk', 'specialist-subagents-watchdog.vbs']
+    .find(name => exists(path.join(startup, name)));
+  if (entry) {
+    const log = path.join(root, '.data', 'watchdog.log');
+    return message(
+      `这台机器装了看门狗（启动文件夹里的 ${entry}），登录时启动，之后每分钟检查一次端口。服务可能在一分钟内恢复。如果没有恢复，请查看看门狗日志 ${log}。`,
+      `A watchdog is installed (Startup/${entry}). It starts at login and checks the port every minute. The service may return within a minute. If it does not, check the watchdog log at ${log}. `,
+      lang,
+    );
+  }
+  const install = `pwsh -File "${path.join(root, 'tools', 'install-watchdog.ps1')}" -Install`;
+  return message(
+    `启动文件夹中没有启用的看门狗入口。运行以下命令安装看门狗，无需管理员权限。\n${install}\n`,
+    `No active watchdog entry was found in the Windows Startup folder. Run this command to install it without administrator rights.\n${install}\n`,
+    lang,
+  );
+}
+
 // What is actually keeping the daemon up on this machine. There is no scheduled task: on Windows a
 // Startup-folder entry (tools/install-watchdog.ps1) launches tools/watchdog.mjs at logon, on macOS a
 // LaunchAgent (tools/install-watchdog.sh) does, and either one checks the port once a minute and starts
@@ -122,12 +142,7 @@ function watchdogNote() {
   const watchdogLog = path.join(ROOT, '.data', 'watchdog.log');
   if (process.platform === 'win32') {
     const startup = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
-    if (fs.existsSync(path.join(startup, 'specialist-subagents-watchdog.vbs'))) {
-      return message('这台机器装了看门狗（启动文件夹里的 specialist-subagents-watchdog.vbs，登录时启动，之后每分钟检查一次端口，服务不在就起一个），', 'A watchdog is installed (Startup/specialist-subagents-watchdog.vbs); it starts at login and checks the port every minute. ')
-        + message(`所以服务多半会在一分钟内自己回来；这次没连上，说明它刚掉线，或者看门狗本身没在跑（登录后被结束了）。看门狗的记录在 ${watchdogLog}。`, `The service may return within a minute; it may have just exited, or the watchdog may have stopped. Watchdog log: ${watchdogLog}. `);
-    }
-    return message('这台机器没有装看门狗（启动文件夹里没有 specialist-subagents-watchdog.vbs），没有任何东西会自动把服务拉起来。', 'No watchdog is installed (Startup/specialist-subagents-watchdog.vbs is absent); nothing will start the service automatically. ')
-      + message(`装它：pwsh -File "${path.join(ROOT, 'tools', 'install-watchdog.ps1')}"（不需要管理员权限）。`, `Install it: pwsh -File "${path.join(ROOT, 'tools', 'install-watchdog.ps1')}" (no administrator rights required). `);
+    return windowsWatchdogNote({ startup, root: ROOT, lang: resolveLang(), exists: fs.existsSync });
   }
   if (process.platform === 'darwin') {
     const launchAgents = path.join(os.homedir(), 'Library', 'LaunchAgents');

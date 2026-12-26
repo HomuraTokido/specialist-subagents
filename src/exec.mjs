@@ -1691,6 +1691,11 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
                 `Fork: started fresh session with ${expertId}'s records attached (backend session cannot be shared concurrently)${where}`,
               ));
             }
+          } else if ((opened.reused || opened.fork) && previous?.session_file) {
+            recordQuietly(seat, 'session', message(
+              '原会话文件已不可用，无法直接续接。新会话将使用现有专长说明、任务报告或交接记录（如有）。',
+              'Previous session file unavailable. Starting a new session with any saved expertise, reports or hand-offs.',
+            ));
           } else if (workDir.named) {
             recordQuietly(seat, 'session', opened.fork
               ? message(

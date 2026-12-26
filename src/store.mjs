@@ -1029,8 +1029,9 @@ function readUsage(run, body) {
 // verdicts. An unknown delta or an unpriced component cannot be billed as zero.
 function includeFallbacks(run) {
   if (!run.fallbacks) return;
-  const parts = [...run.fallbacks];
-  if (run.hasReportedCost !== undefined || run.usageUnknown) parts.push({ ...run });
+  // An attempt can time out after a switch, before its first usage report.
+  // An absent final reading is unknown, even when earlier attempts were priced.
+  const parts = [...run.fallbacks, { ...run }];
   run.model = parts.map(p => p.model).filter(Boolean).join(' + ') || null;
   if (parts.some(p => p.usageUnknown || p.hasReportedCost === undefined)) {
     run.usageUnknown = true;
@@ -2509,8 +2510,12 @@ export function runSummary({ seat = null, run = null, budget = REPORT_BUDGET_DEF
       status,
       latest: isLatest,
       attempts: events.filter(e => e.kind === 'backend_attempt').map(e => e.body),
-      usage: [...events.filter(e => e.kind === 'fallback_usage'), lastOf('usage')]
-        .map(e => e?.body).filter(Boolean).join('\n') || null,
+      usage: [
+        ...events.filter(e => e.kind === 'fallback_usage').map(e => e.body),
+        lastOf('usage')?.body ?? (lastOf('fallback_usage') && ended
+          ? message('最后一次尝试没有用量记录，本单总用量未知。', 'Final attempt usage missing. Total usage is unknown.', lang)
+          : null),
+      ].filter(Boolean).join('\n') || null,
       verdict,
       backlog: backlog ? backlog.slice(0, 1500) : null,
       backlog_items: backlog ? backlogItems(backlog) : 0,

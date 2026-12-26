@@ -96,6 +96,8 @@ Search uses `node tools/web-search.mjs "query"`, configured with `agentWebSearch
 
 When `hwiki` is installed, the role searches local notes first and writes newly sourced findings through `hwiki ai-note`. Otherwise it returns conclusions and source links directly; missing `hwiki` is not unfinished work.
 
+When the daemon finds `hwiki` on its PATH, web research requires a backend that can write notes through that CLI. Routing skips Codex (read-only) and Grok (limited to the domain workspace) in this case, including during fallback. If no allowed backend remains, the service explains why before opening a seat. Without the CLI, Codex can use native web search in its read-only sandbox. An MCP registration alone does not install the CLI.
+
 ## Why use specialist-subagents?
 
 | Task | How it works |

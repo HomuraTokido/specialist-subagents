@@ -96,6 +96,8 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 装有 `hwiki` 时，岗位先检索本地笔记，新查到的材料通过 `hwiki ai-note` 写回。未安装时直接交回结论和来源链接，缺少 `hwiki` 不列入未完成。
 
+daemon 在 PATH 找到 `hwiki` 时，需要选择能通过 CLI 写入笔记的后端。Codex 的只读沙箱和 Grok 的领域工作目录都无法保证写回，此时首选和回退均跳过这两家。如果岗位授权范围内没有兼容后端，服务会在开座位前说明原因。没有 `hwiki` 命令时，Codex 仍可在只读沙箱里使用原生搜索。只注册 MCP 服务不会安装 CLI。
+
 ## 为什么用 specialist-subagents？
 
 | 需求 | 服务如何处理 |
