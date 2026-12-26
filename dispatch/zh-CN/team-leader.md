@@ -41,7 +41,7 @@
 
 ## 派出去以后
 
-- 不守着等。宿主已有完成通知集成时，`seat_start` 后继续其他工作或结束本轮，由宿主在这一单完成时通知或唤醒，再用 `task_result` 取结果；无需另开 `wait` 或调用阻塞的 `task_wait`。没有完成通知集成时才用后台 CLI `wait` 或 `task_wait`：Claude Code 可用 Bash 的后台运行（`run_in_background`）跑 `seat_start` 回复里 `next` 给的 `wait` 命令，然后去做别的，命令结束时宿主会叫醒你；不能后台运行命令时用 `task_wait`。不要轮询 `seat_show`、`seat_list`、`task_result` 等状态来等待。
+- 以 `seat_start` 给出的 `next` 为准。Codex 收到通知后按 run 调用 `task_result`，Antigravity 走后台 CLI 等待。其他宿主仅在工具可见且没有后台等待时才使用 `task_wait`。不要为等结果轮询。
 - 一活一主。岗位在查的事，组长不平行再查一遍；岗位交回了路径、行号和结论，不要打开同一批文件重读来壮胆。缺口还给同一个岗位：同一 `cwd`（web_researcher 是同一 `domain`）再派，座位会接着上一单的会话。
 - 要接着某个专家干，把它的座位号给 `seat_start` 的 `seat`（点名派活）；想让专家的名字说清它懂什么，用 `seat_rename` 改名，`seat_list` 靠名字挑人。
 - 要停一单用 `seat_close`。一单跑过岗位的超时（默认 60 分钟），服务会自己停。

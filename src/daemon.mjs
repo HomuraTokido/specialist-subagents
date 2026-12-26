@@ -8,7 +8,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as store from './store.mjs';
 import { renderMonitorHtml } from './page.mjs';
 import { renderSettingsHtml } from './settings-page.mjs';
-import { checkChoice, checkSettings, language, loadSettings, message, planFor, readBackendHealth, readChoice, saveSettings, summarizeBackendHealth, writeChoice } from './presets.mjs';
+import { checkChoice, checkSettings, language, loadSettings, message, normalizeLevel, planFor, readBackendHealth, readChoice, saveSettings, summarizeBackendHealth, writeChoice } from './presets.mjs';
+import { timeRefineEnabled } from './options.mjs';
 import { listModels } from './models.mjs';
 import { runPost, closeSeatNow, cancelRunNow, resolveSeatCwd } from './exec.mjs';
 import { pidAlive } from './proc.mjs';
@@ -154,7 +155,7 @@ function dispatchCaller(callerSeat, input) {
 }
 
 // Freeze one routing decision per run. Other executables select their own backends.
-function dispatchPlan(role) {
+function dispatchPlan(role, level) {
   const spec = store.roleSpec(role);
   const args = spec?.spawn?.args;
   if (args?.[0] !== 'src/cli-runner.mjs') return null;
@@ -162,12 +163,13 @@ function dispatchPlan(role) {
     network: args.includes('--network'),
     backends: spec.backends ?? null,
     health: readBackendHealth(ROOT),
+    level,
   });
 }
 
 // Admission control for both spawn routes: refuse over the limit, otherwise hand back the seat id
 // (available synchronously) and the run's promise.
-function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null }, { writingHandoff = false, continuation = null } = {}) {
+function admit({ role, task, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: named = null, fork = null, level = null }, { writingHandoff = false, continuation = null } = {}) {
   const limit = concurrencyLimit();
   const running = runningNow();
   if (running >= limit) {
@@ -185,7 +187,7 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     chain: [continuation.backend],
     notes: [message('自动交接沿用原任务', 'Automatic hand-off on the original backend')],
     resumeFile: continuation.sessionFile,
-  } : dispatchPlan(role);
+  } : dispatchPlan(role, level);
   let seat = null;
   let opened = null;
   inFlight += 1;
@@ -201,6 +203,7 @@ function admit({ role, task, owner = null, parent = null, cwd = null, domain = n
     topic,
     seat: named,
     fork,
+    level,
     runner: `daemon:${process.pid}`,
     onOpen: (info) => {
       seat = info.seat;
@@ -254,6 +257,24 @@ function skillLoopTick(role) {
   skillLoop
     .maybeRefine({ role, dispatch: refineDispatch, hasRoom: () => runningNow() < concurrencyLimit() })
     .catch((err) => lifeLog(`skill loop (${role}): ${err.message}`));
+}
+
+// S-6: check infrequently used roles independently of the minute-based archive sweep.
+const DEFAULT_SKILL_SWEEP_MS = 60 * 60 * 1000;
+const SKILL_SWEEP_MS = (() => {
+  const ms = Number(process.env.SPECIALIST_SUBAGENTS_SKILL_SWEEP_MS);
+  return Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_SKILL_SWEEP_MS;
+})();
+
+function runSkillLoopSweep() {
+  try {
+    for (const spec of store.listRoles()) {
+      if (spec.skill_loop === false || spec.skill_refiner === true) continue;
+      skillLoopTick(spec.id);
+    }
+  } catch (err) {
+    lifeLog(`skill loop sweep: ${err.message}`);
+  }
 }
 
 // Run after the refiner has registered its outcome. Failure here must not
@@ -996,7 +1017,8 @@ export async function route(req, res) {
       input.parent = caller.id;
       input.owner = input.owner || caller.name || caller.id;
     }
-    const { seat, opened, first } = await withSeat(admit(input));
+    const level = normalizeLevel(input.level);
+    const { seat, opened, first } = await withSeat(admit({ ...input, level }));
     // Said in words, because the caller is a model (E-3, 2026-10-11): which expert took the task (name
     // and seat id), how many times it has been here, and why it was chosen — named by the caller,
     // the same directory, the same field, newly opened, or a one-shot with no directory.
@@ -1073,8 +1095,10 @@ export async function route(req, res) {
         lang,
       );
     }
+    if (level) note += message(`（本单指定档位：${level}）`, ` (tier for this run: ${level})`, lang);
     return send(res, 200, {
       seat, run: opened?.run ?? null,
+      ...(level ? { level } : {}),
       initial_route: first ? { backend: first.kind, model: first.model, level: first.level, effort: first.effort ?? null } : null,
       name: opened?.name ?? null, reused: Boolean(opened?.reused),
       ...(opened?.fork ? { fork: true, expert: opened.expert, ...(opened.fresh ? { fresh: true } : {}) } : {}),
@@ -1140,6 +1164,14 @@ export async function route(req, res) {
       text: skillLoop.candidatesText({ id: url.searchParams.get('id'), role: url.searchParams.get('role') || null, state: url.searchParams.get('state') || null }, lang),
       pending: store.listCandidates({ state: 'pending' }).length,
     });
+  }
+  if (method === 'POST' && routePath === '/skill-loop/rollback') {
+    const input = await readBody(req);
+    if (input.caller_seat) throw forbidden(message('座位不能回滚岗位 skill。', 'Seats cannot roll back role skills.', lang));
+    if (!String(input.role ?? '').trim()) throw new Error('skill-loop/rollback: role is required');
+    if (!String(input.reason ?? '').trim()) throw new Error('skill-loop/rollback: reason is required');
+    const result = skillLoop.rollbackSkill({ role: input.role, reason: input.reason, force: input.force === true });
+    return send(res, 200, { ok: true, ...result });
   }
   if (method === 'POST' && routePath === '/candidates/decide') {
     const input = await readBody(req);
@@ -1341,6 +1373,7 @@ export function startDaemon({ port = Number(process.env.SPECIALIST_SUBAGENTS_POR
       }
       archiveFinished();
       setInterval(runSchedules, SCHEDULE_TICK_MS).unref();
+      if (timeRefineEnabled()) setInterval(runSkillLoopSweep, SKILL_SWEEP_MS).unref();
       // Signals are handled once, in registerLifeLogHandlers: it writes the 'signal' line and then exits,
       // and this 'exit' listener closes the ledger on the way out. Until 2026-09-30 SIGINT and SIGTERM
       // also had a listener here that called process.exit(0) first, so the signal line was never written.

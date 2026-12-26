@@ -1,4 +1,4 @@
-// Which backend and model a seat runs on, decided per dispatch from two things:
+// Two defaults determine which backend and model a seat runs on:
 //
 //   the choice  (.data/backend-prefer.json, set by the wall's buttons): "best", or one backend
 //               first, with or without the lightning bolt (max = the heavy level);
@@ -8,12 +8,14 @@
 //               that stay standard even when the bolt is on, and the order backends fall through.
 //
 // planFor() turns them into the chain cli-runner walks: the chosen backend first, then the others in
-// order, all at the same level. DeepSeek runs through pi and ends the chain wherever it stands.
+// order, all at the same level, optionally overridden for one dispatch. DeepSeek runs through pi
+// and ends the chain wherever it stands.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { geminiKeyAvailable } from './agy-env.mjs';
 
 export function language(env = process.env) {
   return /^zh/i.test(env.SPECIALIST_SUBAGENTS_LANG ?? '') ? 'zh' : 'en';
@@ -42,6 +44,18 @@ export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ult
 export const DEFAULT_CONTEXT_TOKENS = { codex: 272000, grok: 256000, claude: 1000000, antigravity: 1000000, deepseek: 1000000 };
 export const DEFAULT_COMPACT = { codex: 784800, claude: 1000000, deepseek: 16384, grok: 100 };
 const DEFAULT_CHOICE = { mode: 'best', max: false };
+
+export function normalizeLevel(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (LEVELS.includes(normalized)) return normalized;
+  }
+  throw new Error(message(
+    `level 只能是 standard 或 max（收到：${JSON.stringify(value)}），不传则按默认规则选择`,
+    `level must be standard or max (got ${JSON.stringify(value)}). Omit it to use the default tier.`,
+  ));
+}
 
 function dataDir(root) {
   return path.join(root, '.data');
@@ -489,7 +503,7 @@ function expireSavedQuota(quota, nowSec) {
   };
 }
 
-export function readBackendHealth(root, { sessionsDir = null, nowMs = Date.now() } = {}) {
+export function readBackendHealth(root, { sessionsDir = null, nowMs = Date.now(), hasGeminiKey = geminiKeyAvailable } = {}) {
   const saved = readJson(healthFile(root));
   const map = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
   let db = null;
@@ -522,6 +536,12 @@ export function readBackendHealth(root, { sessionsDir = null, nowMs = Date.now()
         ...(expiredQuota ? { quota: expiredQuota } : {}),
       };
     }
+  }
+  // Allow a retry only. The next real dispatch updates the stored health record.
+  const agy = out.antigravity;
+  if (agy?.ok === false && /GEMINI_API_KEY environment variable is not set/i.test(agy.reason)
+      && hasGeminiKey()) {
+    out.antigravity = { ok: true, retryPending: true, at: agy.at };
   }
   const liveCodex = readLatestCodexQuota({ sessionsDir, nowSec });
   if (liveCodex) {
@@ -566,14 +586,13 @@ export function codexQuotaText(quota, nowMs = null, lang = language()) {
   return parts.join(message('，', ', ', lang));
 }
 
-// network: the role's work needs the internet. Codex's default sandbox has no outbound network
-// (cli-runner.mjs, 2026-09-23), so Codex is left out of such a role's chain on all platforms and
-// the label says why.
+// Codex supports native web search, so network roles use the same backend selection.
 // backends (R-6, 2026-10-21): a role that may run only on some backends (roles.json `backends`, in
 // the role's own order) walks that list instead of the settings' order, never reaches a backend
 // outside it, and ends wherever the list ends. A wall button for a backend outside it is said to be
 // skipped, and the role starts from its own list.
-export function planFor(role, settings, choice, { network = false, backends = null, health = null, nowMs = Date.now() } = {}) {
+export function planFor(role, settings, choice, { backends = null, health = null, nowMs = Date.now(), level: requestedLevel = null } = {}) {
+  const overrideLevel = normalizeLevel(requestedLevel);
   const allowed = Array.isArray(backends) && backends.length ? backends.filter((kind) => KINDS.includes(kind)) : null;
   const order = allowed ?? settings.order;
   const own = settings.best[role] ?? { kind: order[0], level: 'standard' };
@@ -586,7 +605,7 @@ export function planFor(role, settings, choice, { network = false, backends = nu
     label = message('按钮选了 最佳默认', 'Selected Best default');
   } else {
     first = choice.mode;
-    const stays = choice.max && settings.stay_standard.includes(role);
+    const stays = !overrideLevel && choice.max && settings.stay_standard.includes(role);
     level = choice.max && !stays ? 'max' : 'standard';
     label = message(`按钮选了 ${KIND_NAMES[first]}${choice.max ? ' 大消耗' : ''}${stays ? '（这个岗位大消耗时也用标准档）' : ''}`, `Selected ${KIND_NAMES[first]}${choice.max ? ' heavy' : ''}${stays ? ' (this role also uses standard for lightning)' : ''}`);
   }
@@ -594,13 +613,13 @@ export function planFor(role, settings, choice, { network = false, backends = nu
     label += message(`；这个岗位只用 ${allowed.map((kind) => KIND_NAMES[kind]).join('、')}，不用 ${KIND_NAMES[first]}，从 ${KIND_NAMES[order[0]]} 开始`, `; this role uses only ${allowed.map((kind) => KIND_NAMES[kind]).join(', ')}, excluding ${KIND_NAMES[first]}; starting with ${KIND_NAMES[order[0]]}`);
     first = order[0];
   }
+  if (overrideLevel) {
+    level = overrideLevel;
+    label += message(`；本单按要求用${level === 'max' ? '大消耗档（max）' : '标准档（standard）'}`, `. Using ${level} for this dispatch only`);
+  }
   const notes = [label];
   const rawKinds = [];
   for (const kind of [first, ...order.filter((k) => k !== first)]) {
-    if (network && kind === 'codex') {
-      notes.push(message('codex 的沙箱里没有网络，这个岗位要联网，跳过 codex', 'Codex sandbox has no network; skipping Codex for this network role'));
-      continue;
-    }
     rawKinds.push(kind);
     if (kind === 'deepseek') break;
   }
@@ -686,7 +705,10 @@ export function summarizeBackendHealth(settings, choice, health, nowMs = Date.no
       cooling.push(copy(`${KIND_NAMES[kind]} 冷却中（${reason}，约 ${mins} 分钟后重试）`, `${KIND_NAMES[kind]} cooling down (${reason}; retry in about ${mins} minutes)`));
     } else if (kind === 'codex' && codexQ && (codexQ.fiveHour >= 100 || codexQ.weekly >= 100)) {
       cooling.push(copy('Codex 额度已满', 'Codex quota exhausted'));
-    } else healthy.push(KIND_NAMES[kind]);
+    } else {
+      const pending = copy('（已检测到 Key，待下次派单验证）', ' (key detected, pending verification on the next dispatch)');
+      healthy.push(KIND_NAMES[kind] + (st?.retryPending ? pending : ''));
+    }
   }
   if (cooling.length) parts.push(cooling.join(copy('；', '; ')));
   parts.push(copy(`可用后端：${healthy.join('、') || '无'}；各岗位实际首发见每项的 route.primary。`, `Available backends: ${healthy.join(', ') || 'none'}; see route.primary for each role.`));

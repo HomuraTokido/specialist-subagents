@@ -77,6 +77,16 @@ describe('the brain on its own', () => {
     assert.equal(none.answer, '答：weight 查不到（查证：2026-10-11）');
   });
 
+  it('a native Codex search supplies evidence without a shell command and is reused on resume', async () => {
+    const options = { backend: 'codex', nativeSearch: true, prompt: '问：colour', cwd: dir };
+    const first = await respond(options);
+    assert.deepEqual(first.tools.map(t => [t.tool, t.arg]), [['web_search', 'colour']]);
+    assert.match(first.transcript, /colour=teal/);
+    const second = await respond({ ...options, history: [options.prompt, first.transcript, first.answer] });
+    assert.deepEqual(second.tools, []);
+    assert.match(second.answer, /colour=teal/);
+  });
+
   it('answers the same question from its own earlier answer, with no web call and the original source kept', async () => {
     const first = await ask('问：colour');
     process.env.FAKE_TODAY = '2026-12-31';
@@ -243,7 +253,7 @@ describe('through the real service', () => {
     assert.equal(ran.length, 1, 'one task call in the second run');
     assert.equal(ran[0].backend, backend);
     assert.equal(ran[0].resumed, true, 'the session was continued');
-    assert.equal(ran[0].tools.some((t) => t.tool === 'bash'), false, 'no web search in the second run');
+    assert.equal(ran[0].tools.some((t) => t.tool === 'bash' || t.tool === 'web_search'), false, 'no web search in the second run');
     assert.doesNotMatch(second.report, /WEB-colour/);
   };
 

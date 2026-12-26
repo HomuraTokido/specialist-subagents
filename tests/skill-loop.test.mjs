@@ -1,6 +1,6 @@
 // The second half of the skill loop (architecture-v2 step 4): five new difficulties of one role start
 // the refiner on their own, its candidate waits for review, the lead judges each difficulty and
-// enables or rejects it, and only enabling writes a skill into HSkills.
+// enables or rejects it. A rollback can restore the file that enable replaced.
 //
 // Everything runs on a throwaway copy of the service. The refiner's runtime is
 // tests/fakes/fake-refiner.mjs, which writes SKILL.md and why.md into the batch's scratch directory the
@@ -12,6 +12,7 @@
 // when the skill changed. Codex is the fake one, DeepSeek runs seat-runner against the fake pi SDK.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -50,7 +51,10 @@ async function start({ skills = {}, env = {}, mutateRoles = null } = {}) {
   // Registered first: a service that refuses to start still leaves this directory behind.
   cleanups.push(() => fs.rmSync(hskills, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const service = await startService({
-    env: { SPECIALIST_SUBAGENTS_HSKILLS: hskills, FAKE_REFINER_MODE_FILE: modeFile, ...env },
+    env: {
+      SPECIALIST_SUBAGENTS_HSKILLS: hskills, FAKE_REFINER_MODE_FILE: modeFile,
+      SPECIALIST_SUBAGENTS_REFINE_BY_AGE: '0', ...env,
+    },
     prepare: (root) => {
       fs.copyFileSync(FAKE_REFINER, path.join(root, 'src', 'fake-refiner.mjs'));
       const file = path.join(root, 'roles.json');
@@ -405,12 +409,131 @@ describe('a manual trigger', () => {
     assert.equal(t.query('SELECT * FROM candidate_runs').length, 0, 'planting alone starts nothing');
     const due = await t.service.call('POST', '/skill-loop/refine', { role: 'coder' });
     assert.equal(due.json.started, true, due.text);
+    assert.equal(due.json.trigger, 'batch');
     assert.match(due.json.text, /Refiner dispatched for coder/);
     await waitForCandidate(t, 'coder');
 
     const unknown = await t.service.call('POST', '/skill-loop/refine', { role: 'nobody' });
     assert.equal(unknown.json.started, false);
     assert.match(unknown.json.text, /Role does not exist/);
+  });
+});
+
+const DAY_MS = 24 * 3600 * 1000;
+const daysAgo = (days) => new Date(Date.now() - days * DAY_MS).toISOString();
+const ageEnv = { SPECIALIST_SUBAGENTS_REFINE_BY_AGE: '1', SPECIALIST_SUBAGENTS_SKILL_SWEEP_MS: '600000' };
+
+describe('the optional time window (S-6)', () => {
+  function plant(t, times, role = 'coder') {
+    for (const [index, at] of times.entries()) {
+      plantDifficulty(t, { seat: `seat-${role}-planted`, role, kind: 'error', tool: index ? 'grep' : 'read', at });
+    }
+  }
+  const refine = (t, role = 'coder') => t.service.call('POST', '/skill-loop/refine', { role });
+
+  it('[S-6] two old difficulties start a refiner on request and a pending candidate blocks a second one', async () => {
+    const t = await start({ env: ageEnv });
+    plant(t, [daysAgo(20), daysAgo(30)]);
+    assert.equal((await refinerSeats(t)).length, 0);
+    const due = await refine(t);
+    assert.equal(due.status, 200, due.text);
+    assert.equal(due.json.started, true, due.text);
+    assert.equal(due.json.trigger, 'time');
+    assert.match(due.json.text, /Refiner dispatched for coder/);
+    const [candidate] = await waitForCandidate(t, 'coder');
+    assert.equal(candidate.state, 'pending');
+    plant(t, [daysAgo(20), daysAgo(1)]);
+    const held = await refine(t);
+    assert.equal(held.json.started, false);
+    assert.match(held.json.reason, /pending candidate/);
+    assert.equal(t.query('SELECT * FROM candidate_runs').length, 1);
+  });
+
+  it('[S-6] one old difficulty or two recent ones fall short and the reason names both thresholds', async () => {
+    const t = await start({ env: ageEnv });
+    plant(t, [daysAgo(20)]);
+    const single = await refine(t);
+    assert.equal(single.json.started, false);
+    assert.match(single.json.reason, /1 new difficulties.*oldest is 20\.0 days old.*at least 2 difficulties and 14 days/);
+    plant(t, [daysAgo(3), daysAgo(1)], 'explorer');
+    const recent = await t.service.call('POST', '/skill-loop/refine?lang=zh', { role: 'explorer' });
+    assert.equal(recent.json.started, false);
+    assert.match(recent.json.reason, /新困难 2 条，不到 5 条（最老一条已过 3\.0 天；时间窗兜底门槛为至少 2 条且满 14 天）/);
+    assert.equal(t.query('SELECT * FROM candidate_runs').length, 0);
+  });
+
+  it('[S-6] the oldest valid date reaches the threshold at exactly 14 days, before the concurrency gate', async () => {
+    const t = await start({ env: ageEnv });
+    const now = Date.UTC(2026, 2, 1);
+    plant(t, ['invalid', new Date(now).toISOString(), new Date(now - 14 * DAY_MS).toISOString()]);
+    // Use the sandbox's module and ledger so the HTTP API need not accept a caller-supplied clock.
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { maybeRefine } from './src/skill-loop.mjs';
+      const results = [];
+      for (const nowMs of [${now - 1}, ${now}]) {
+        results.push(await maybeRefine({ role: 'coder', nowMs, hasRoom: () => false }));
+      }
+      console.log(JSON.stringify(results));
+    `], { cwd: t.service.root, env: t.service.env, encoding: 'utf8' });
+    const [early, exact] = JSON.parse(out);
+    assert.match(early.reason, /age trigger/);
+    assert.match(exact.reason, /Concurrency limit/);
+    assert.equal(t.query('SELECT * FROM candidate_runs').length, 0);
+  });
+
+  it('[S-6] bad dates cannot trigger by age and a full batch takes priority over age', async () => {
+    const t = await start({ env: ageEnv });
+    plant(t, ['bad', '2001-02-30T00:00:00.000Z', '0']);
+    const invalid = await refine(t);
+    assert.equal(invalid.json.started, false);
+    assert.doesNotMatch(invalid.json.reason, /NaN|oldest/);
+    plant(t, [daysAgo(30), daysAgo(1)]);
+    const full = await refine(t);
+    assert.equal(full.json.trigger, 'batch', full.text);
+    await waitForCandidate(t, 'coder');
+  });
+
+  it('[S-6] the minimum count and fractional age window can be configured together', async () => {
+    const t = await start({ env: {
+      ...ageEnv, SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT: '3', SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS: '0.5',
+    } });
+    plant(t, [daysAgo(1), daysAgo(0)]);
+    assert.equal((await refine(t)).json.started, false);
+    plant(t, [daysAgo(0)]);
+    const due = await refine(t);
+    assert.equal(due.json.trigger, 'time', due.text);
+    await waitForCandidate(t, 'coder');
+  });
+
+  it('[S-6] an excluded role stays excluded even with overdue difficulties', async () => {
+    const t = await start({ env: ageEnv });
+    plant(t, [daysAgo(60), daysAgo(60)], 'handyman');
+    const skipped = await refine(t, 'handyman');
+    assert.equal(skipped.json.started, false);
+    assert.match(skipped.json.reason, /does not use the skill loop/);
+    assert.equal(t.query('SELECT * FROM candidate_runs').length, 0);
+  });
+
+  it('[S-6] the enabled sweep dispatches exactly one refiner for an idle overdue role', async () => {
+    const t = await start({ env: { ...ageEnv, SPECIALIST_SUBAGENTS_SKILL_SWEEP_MS: '150' } });
+    plant(t, [daysAgo(40), daysAgo(30)]);
+    const [candidate] = await waitForCandidate(t, 'coder');
+    assert.equal(candidate.state, 'pending');
+    assert.deepEqual(t.query('SELECT role FROM candidate_runs').map(row => row.role), ['coder']);
+    assert.equal((await refinerSeats(t)).length, 1);
+  });
+
+  it('[S-6] disabling age prevents manual age triggers and the sweep, including for a parked full batch', async () => {
+    const t = await start({ env: { SPECIALIST_SUBAGENTS_REFINE_BY_AGE: '0', SPECIALIST_SUBAGENTS_SKILL_SWEEP_MS: '150' } });
+    plant(t, [daysAgo(40), daysAgo(30)]);
+    const short = await refine(t);
+    assert.equal(short.json.started, false);
+    assert.doesNotMatch(short.json.reason, /oldest/);
+    plant(t, [daysAgo(3), daysAgo(2), daysAgo(1)]);
+    await sleep(650);
+    assert.equal(t.query('SELECT * FROM candidate_runs').length, 0);
+    assert.equal((await refine(t)).json.trigger, 'batch');
+    await waitForCandidate(t, 'coder');
   });
 });
 
@@ -774,6 +897,251 @@ describe('review', () => {
   });
 });
 
+const ORIGINAL = '---\nname: h-explorer\ndescription: the original\n---\n\n# h-explorer\n\nORIGINAL-BODY\n';
+
+async function enableFirstCandidate(t) {
+  await addFiveClasses(t, 'explorer');
+  const [candidate] = await waitForCandidate(t, 'explorer');
+  const enabled = await t.mcp.tool('candidate_decide', {
+    id: candidate.id,
+    verdicts: JSON.parse(candidate.difficulty_ids).map(difficulty => ({ difficulty, verdict: 'real' })),
+    decision: 'enable',
+  });
+  assert.equal(enabled.isError, false, enabled.text);
+  return candidate;
+}
+
+function rollbackCli(service, ...args) {
+  try {
+    const out = execFileSync(process.execPath, [path.join(REPO, 'bin', 'specialist-subagents.mjs'), 'rollback', ...args], {
+      cwd: service.root, env: service.env, encoding: 'utf8', stdio: 'pipe',
+    });
+    return { status: 0, out };
+  } catch (err) {
+    return { status: err.status, out: `${err.stdout ?? ''}${err.stderr ?? ''}` };
+  }
+}
+
+describe('rolling back an enabled skill (S-7)', () => {
+  const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+  const seeded = () => start({ skills: { 'h-explorer': ORIGINAL } });
+  const active = t => fs.readFileSync(t.skillFile('h-explorer'), 'utf8');
+  const versions = t => t.query('SELECT * FROM skill_versions ORDER BY id');
+  const rollback = (t, input = {}) => t.service.call('POST', '/skill-loop/rollback', {
+    role: 'explorer', reason: 'regression', ...input,
+  });
+
+  it('[S-7] HTTP restores the prior file, records both hashes and the reason, and safely repeats a request', async () => {
+    const t = await seeded();
+    const candidate = await enableFirstCandidate(t);
+    const enabled = active(t);
+    assert.notEqual(enabled, ORIGINAL);
+    const [before] = versions(t);
+    const http = await rollback(t, { reason: '  regression  ' });
+    assert.equal(http.status, 200, http.text);
+    assert.equal(http.json.ok, true);
+    assert.equal(http.json.role, 'explorer');
+    assert.equal(http.json.skill, 'h-explorer');
+    assert.equal(http.json.from_version, candidate.version);
+    assert.equal(http.json.version, candidate.version + 1);
+    assert.equal(http.json.reason, 'regression');
+    assert.equal(http.json.file, t.skillFile('h-explorer'));
+    assert.equal(http.json.restored_from, before.previous_file);
+    assert.match(http.json.text, /Rolled back .*from v\d+/);
+    assert.match(http.json.text, /regression/);
+    assert.match(http.json.text, /Git history .*left untouched/);
+    assert.equal(active(t), ORIGINAL);
+    const rows = versions(t);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[0], before);
+    assert.equal(rows[1].version, http.json.version);
+    assert.equal(rows[1].candidate_id, null);
+    assert.equal(rows[1].sha256, sha(ORIGINAL));
+    assert.equal(rows[1].body_sha256, sha(skillBody(ORIGINAL)));
+    assert.equal(rows[1].note, `回滚 v${candidate.version}：regression`);
+    assert.equal(http.json.backup_file, rows[1].previous_file);
+    assert.match(path.basename(rows[1].previous_file), /^before-rollback-v\d+\.SKILL\.md$/);
+    assert.equal(fs.readFileSync(rows[1].previous_file, 'utf8'), enabled);
+    const retry = await rollback(t);
+    assert.equal(retry.status, 200, retry.text);
+    assert.deepEqual(retry.json, http.json);
+    assert.deepEqual(versions(t), rows);
+    assert.equal(active(t), ORIGINAL);
+  });
+
+  it('[S-7] protects hand edits unless forced and keeps the edited copy when forced', async () => {
+    const t = await seeded();
+    await enableFirstCandidate(t);
+    const edited = `${active(t)}Edited by hand.\n`;
+    fs.writeFileSync(t.skillFile('h-explorer'), edited);
+    const refused = await rollback(t);
+    assert.equal(refused.status, 400, refused.text);
+    assert.match(refused.json.error, /changed after v\d+ .*content modified.*force: true/);
+    assert.equal(active(t), edited);
+    assert.equal(versions(t).length, 1);
+    const forced = await rollback(t, { force: true });
+    assert.equal(forced.status, 200, forced.text);
+    assert.equal(active(t), ORIGINAL);
+    assert.equal(fs.readFileSync(forced.json.backup_file, 'utf8'), edited);
+  });
+
+  it('[S-7] requires a known role, a reason and an enabled version with an earlier file', async () => {
+    const t = await start();
+    for (const [input, expected] of [
+      [{}, /No enabled skill version/],
+      [{ reason: undefined }, /reason/],
+      [{ reason: '   ' }, /reason/],
+      [{ role: '' }, /role is required/],
+      [{ role: 'nobody' }, /nobody does not exist/],
+    ]) {
+      const refused = await rollback(t, input);
+      assert.equal(refused.status, 400, refused.text);
+      assert.match(refused.json.error, expected);
+    }
+    assert.equal(fs.existsSync(t.skillFile('h-explorer')), false);
+    await enableFirstCandidate(t);
+    const first = active(t);
+    const noBackup = await rollback(t);
+    assert.equal(noBackup.status, 400, noBackup.text);
+    assert.match(noBackup.json.error, /No previous skill backup.*will not delete/);
+    assert.equal(active(t), first);
+    assert.equal(versions(t).length, 1);
+  });
+
+  it('[S-7] refuses misplaced, mismatched, empty and missing backups even with force', async () => {
+    const t = await seeded();
+    await enableFirstCandidate(t);
+    const enabled = active(t);
+    const [version] = versions(t);
+    const refuse = async pattern => {
+      const response = await rollback(t, { force: true });
+      assert.equal(response.status, 400, response.text);
+      assert.match(response.json.error, pattern);
+      assert.equal(active(t), enabled);
+      assert.equal(versions(t).length, 1);
+    };
+    const pointAt = file => t.write(db => db.prepare('UPDATE skill_versions SET previous_file = ? WHERE id = ?').run(file, version.id));
+    pointAt(t.skillFile('h-explorer'));
+    await refuse(/outside explorer's candidate directory/);
+    pointAt(version.previous_file);
+    fs.writeFileSync(version.previous_file, ORIGINAL.replace('name: h-explorer', 'name: h-other'));
+    await refuse(/failed validation/);
+    fs.writeFileSync(version.previous_file, '');
+    await refuse(/unreadable or empty/);
+    fs.rmSync(version.previous_file);
+    await refuse(/unreadable or empty/);
+  });
+
+  it('[S-3] an activation failure restores the file, leaves the candidate pending and retains verdicts', async () => {
+    const t = await seeded();
+    await addFiveClasses(t, 'explorer');
+    const [candidate] = await waitForCandidate(t, 'explorer');
+    const verdicts = JSON.parse(candidate.difficulty_ids).map(difficulty => ({ difficulty, verdict: 'real' }));
+    t.write(db => db.exec(`
+      CREATE TRIGGER fail_activation BEFORE UPDATE OF state ON candidates WHEN NEW.state = 'active'
+      BEGIN SELECT RAISE(ABORT, 'cannot activate'); END;
+    `));
+    const failed = await t.mcp.tool('candidate_decide', { id: candidate.id, verdicts, decision: 'enable' });
+    assert.equal(failed.isError, true, failed.text);
+    assert.match(failed.text, /cannot activate.*Restored the previous file state/);
+    assert.equal(active(t), ORIGINAL);
+    assert.equal(versions(t).length, 0);
+    assert.equal(candidateRows(t, 'explorer')[0].state, 'pending');
+    assert.equal(t.query('SELECT * FROM difficulty_verdicts WHERE candidate_id = ?', candidate.id).length, verdicts.length);
+    t.write(db => db.exec('DROP TRIGGER fail_activation'));
+    const retried = await t.mcp.tool('candidate_decide', { id: candidate.id, decision: 'enable' });
+    assert.equal(retried.isError, false, retried.text);
+    assert.equal(versions(t).length, 1);
+  });
+
+  it('[S-7] restores the exact pre-rollback file after a ledger failure and can retry', async () => {
+    const t = await seeded();
+    await enableFirstCandidate(t);
+    const edited = `${active(t)}Hand edit before rollback.\r\n`;
+    fs.writeFileSync(t.skillFile('h-explorer'), edited);
+    const before = versions(t);
+    t.write(db => db.exec(`
+      CREATE TRIGGER fail_rollback BEFORE INSERT ON skill_versions WHEN NEW.candidate_id IS NULL
+      BEGIN SELECT RAISE(ABORT, 'simulated ledger failure'); END;
+    `));
+    const failed = await rollback(t, { force: true });
+    assert.equal(failed.status, 400, failed.text);
+    assert.match(failed.json.error, /simulated ledger failure.*Restored the previous file state/);
+    assert.equal(active(t), edited);
+    assert.deepEqual(versions(t), before);
+    assert.deepEqual(fs.readdirSync(path.dirname(t.skillFile('h-explorer'))), ['SKILL.md']);
+    t.write(db => db.exec('DROP TRIGGER fail_rollback'));
+    const retry = await rollback(t, { force: true });
+    assert.equal(retry.status, 200, retry.text);
+    assert.equal(active(t), ORIGINAL);
+    assert.equal(fs.readFileSync(retry.json.backup_file, 'utf8'), edited);
+  });
+
+  it('[S-7] a failed forced rollback of a missing file restores its absence', async () => {
+    const t = await seeded();
+    await enableFirstCandidate(t);
+    fs.rmSync(t.skillFile('h-explorer'));
+    const refused = await rollback(t);
+    assert.equal(refused.status, 400, refused.text);
+    assert.match(refused.json.error, /file missing/);
+    t.write(db => db.exec(`
+      CREATE TRIGGER fail_insert BEFORE INSERT ON skill_versions
+      BEGIN SELECT RAISE(ABORT, 'cannot insert'); END;
+    `));
+    const failed = await rollback(t, { force: true });
+    assert.equal(failed.status, 400, failed.text);
+    assert.match(failed.json.error, /cannot insert.*Restored the previous file state/);
+    assert.equal(fs.existsSync(t.skillFile('h-explorer')), false);
+    assert.equal(versions(t).length, 1);
+  });
+
+  it('[S-7] reports recovery failure and preserves an edit made between replacement and ledger failure', async () => {
+    const t = await seeded();
+    await enableFirstCandidate(t);
+    const before = versions(t);
+    const enabled = active(t);
+    t.write(db => db.exec(`
+      CREATE TRIGGER fail_insert BEFORE INSERT ON skill_versions
+      BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END;
+    `));
+    // Interpose only in the sandbox child. The daemon and the test runner keep their real fs.
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { rollbackSkill, skillTarget } from './src/skill-loop.mjs';
+      const target = skillTarget('explorer').file;
+      const rename = fs.renameSync;
+      fs.renameSync = (from, to) => {
+        rename(from, to);
+        if (to === target) fs.appendFileSync(to, 'external edit');
+      };
+      try {
+        rollbackSkill({ role: 'explorer', reason: 'regression' });
+      } catch (err) {
+        console.log(err.message);
+      }
+    `], { cwd: t.service.root, env: t.service.env, encoding: 'utf8' });
+    assert.match(out, /ledger unavailable.*Recovery failed.*file changed again/);
+    assert.equal(active(t), `${ORIGINAL}external edit`);
+    assert.deepEqual(versions(t), before);
+    const backup = path.join(path.dirname(before[0].previous_file), `before-rollback-v${before[0].version + 1}.SKILL.md`);
+    assert.ok(out.includes(backup));
+    assert.equal(fs.readFileSync(backup, 'utf8'), enabled);
+  });
+
+  it('[S-7] the CLI rejects missing arguments or unknown flags with exit code 2 before any write', async () => {
+    const t = await seeded();
+    await enableFirstCandidate(t);
+    const enabled = active(t);
+    for (const args of [[], ['explorer'], ['explorer', '--reason', 'why', '--frobnicate']]) {
+      const cli = rollbackCli(t.service, ...args);
+      assert.equal(cli.status, 2, cli.out);
+      assert.match(cli.out, args.length > 1 ? /--frobnicate/ : /usage|用法/i);
+    }
+    assert.equal(active(t), enabled);
+    assert.equal(versions(t).length, 1);
+  });
+});
+
 describe('what a run carries', () => {
   const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
   const readJsonLines = (file) => (fs.existsSync(file)
@@ -805,6 +1173,31 @@ describe('what a run carries', () => {
   };
   const logLines = (t, pattern) => daemonLog(t).split('\n').filter((line) => pattern.test(line));
   const codexWork = (t) => readJsonLines(t.service.env.FAKE_CODEX_CALLS).filter((call) => !call.closing);
+
+  it('[S-7] MCP rollback reaches a fresh session and CLI rollback restores the replaced version on resume', async () => {
+    const t = await start({ skills: { 'h-explorer': ORIGINAL }, env: { SPECIALIST_SUBAGENTS_LANG: 'zh' } });
+    await enableFirstCandidate(t);
+    const enabled = fs.readFileSync(t.skillFile('h-explorer'), 'utf8');
+    const cwd = workDir();
+    const mcp = await t.mcp.tool('skill_rollback', { role: 'explorer', reason: 'mcp rollback' });
+    assert.equal(mcp.isError, false, mcp.text);
+    assert.match(mcp.text, /已从 v\d+ 回滚/);
+    assert.equal(fs.readFileSync(t.skillFile('h-explorer'), 'utf8'), ORIGINAL);
+    const first = await dispatch(t, 'explorer', 'TASK-AFTER-ROLLBACK', cwd);
+    const fresh = codexWork(t).at(-1);
+    assert.match(fresh.prompt, /ORIGINAL-BODY/);
+    assert.doesNotMatch(fresh.prompt, /added by the fake refiner/);
+    const cli = rollbackCli(t.service, 'explorer', '--reason', 'second look', '--force');
+    assert.equal(cli.status, 0, cli.out);
+    assert.match(cli.out, /已从 v\d+ 回滚/);
+    assert.equal(fs.readFileSync(t.skillFile('h-explorer'), 'utf8'), enabled);
+    const second = await dispatch(t, 'explorer', 'TASK-AFTER-SECOND', cwd);
+    assert.equal(second.reply.seat, first.reply.seat);
+    const resumed = codexWork(t).at(-1);
+    assert.ok(resumed.args.includes('resume'));
+    assert.match(resumed.prompt, /这个岗位的 skill「h-explorer」在这段会话开始之后换了版本/);
+    assert.match(resumed.prompt, /added by the fake refiner/);
+  });
   const NOTICE = /（服务消息）这个岗位的 skill|（服务消息）这段会话开始时/;
 
   it('hands over the text after the frontmatter, with LF or CRLF, behind a byte order mark, or the whole file when there is none', () => {
@@ -1089,6 +1482,8 @@ describe('what a run carries', () => {
       skills: { 'h-web-researcher': skillText('h-web-researcher', 'WEB-SKILL-V1') },
       env: { SPECIALIST_SUBAGENTS_RUNTIME: FAKE_PI_CLI, FAKE_PI_CALLS: piCalls },
     });
+    // Do not depend on the web role excluding Codex from automatic routing.
+    assert.equal((await t.service.call('POST', '/backend', { mode: 'deepseek', max: false })).status, 200);
     const piWork = () => readJsonLines(piCalls).filter((call) => !call.closing);
 
     // web_researcher is recognised by domain, so it is dispatched with one and no cwd.
@@ -1238,6 +1633,8 @@ describe('what a run carries', () => {
     cleanups.push(() => fs.rmSync(scratch, { recursive: true, force: true }));
     const piCalls = path.join(scratch, 'pi-calls.jsonl');
     const t = await start({ env: { SPECIALIST_SUBAGENTS_RUNTIME: FAKE_PI_CLI, FAKE_PI_CALLS: piCalls } });
+    // Do not depend on the web role excluding Codex from automatic routing.
+    assert.equal((await t.service.call('POST', '/backend', { mode: 'deepseek', max: false })).status, 200);
     const piWork = () => readJsonLines(piCalls).filter((call) => !call.closing);
     const v = versionOf('web_researcher');
 

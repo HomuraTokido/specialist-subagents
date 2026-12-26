@@ -1108,7 +1108,7 @@ function describeAdoption(seat) {
 // With `adopt: { seat }` no runtime is spawned: the seat's runtime was started by an earlier daemon
 // and is still alive (or has just exited unseen). This run then watches its pid and, when it is gone,
 // does the same post-processing a normal exit gets, from the result file the runner left.
-export function runPost({ role, task, writingHandoff = false, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: namedSeat = null, fork = null, plan = null, runner = null, onOpen = null, adopt = null } = {}) {
+export function runPost({ role, task, writingHandoff = false, owner = null, parent = null, cwd = null, domain = null, topic = null, seat: namedSeat = null, fork = null, level = null, plan = null, runner = null, onOpen = null, adopt = null } = {}) {
   let opened;
   let workDir;
   let adopted = null;
@@ -1918,6 +1918,8 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
               // R-6: the seat id itself; cli-runner hands it to the backends it starts, and the MCP
               // bridge a backend starts reports it with a dispatch so the daemon knows who asks.
               SPECIALIST_SEAT_ID: seat,
+              SPECIALIST_SEAT_LEVEL: level ?? '',
+              SPECIALIST_SEAT_WRITING_HANDOFF: writingHandoff ? '1' : '',
               SPECIALIST_SEAT_PLAN: plan ? JSON.stringify(plan) : '',
               SPECIALIST_SEAT_SESSION_FILE: sessionFile ?? '',
               // C-1 / C-5: the newest hand-off document of the expert ('' when it has none).

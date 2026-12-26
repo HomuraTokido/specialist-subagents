@@ -1,10 +1,20 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import packageInfo from '../package.json' with { type: 'json' };
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { startMcp } from './lib/mcp.mjs';
 import { REPO, startService, tempDir, FAKE_SLEEPER } from './lib/sandbox.mjs';
+import { checkSettings, normalizeLevel, planFor } from '../src/presets.mjs';
+
+const TEST_HOST = { name: 'entry-test-client', version: '1' };
+const LEAD_ENV = { SPECIALIST_CALLER_SEAT: 'seat-leader-1', SPECIALIST_CALLER_DISPATCH: '1' };
+const runCli = promisify(execFile);
+
+// Keep the full surface in sync with doc/connect.md and README.
+const TOOLS_EXPECTED = ['candidate_decide', 'candidates', 'difficulty_decide', 'difficulty_report', 'dispatch_guide', 'memory_read', 'memory_write', 'role_list', 'seat_close', 'seat_list', 'seat_merge', 'seat_rename', 'seat_show', 'seat_split', 'seat_start', 'seat_verdict', 'skill_rollback', 'task_cancel', 'task_result', 'task_wait'];
 
 await describe('entry', { concurrency: false }, async () => {
 // Entry smoke: the daemon boots on a temp port with a temp ledger, serves the page, the MCP shell
@@ -20,11 +30,6 @@ await describe('entry', { concurrency: false }, async () => {
 
 
 
-
-// The whole tool surface, exactly. doc/connect.md's heading counts these and README's table lists them, so a
-// tool added, dropped or renamed without touching the docs has to fail here (2026-09-30: the SKILL.md
-// heading said 11 while the shell served 13, and difficulty_decide was missing from this very list).
-const TOOLS_EXPECTED = ['candidate_decide', 'candidates', 'difficulty_decide', 'difficulty_report', 'dispatch_guide', 'memory_read', 'memory_write', 'role_list', 'seat_close', 'seat_list', 'seat_merge', 'seat_rename', 'seat_show', 'seat_split', 'seat_start', 'seat_verdict', 'task_cancel', 'task_result', 'task_wait'];
 
 describe('daemon + MCP shell + one dispatch', () => {
   let service;
@@ -70,14 +75,19 @@ describe('daemon + MCP shell + one dispatch', () => {
     assert.equal(product.skill_loop, false);
   });
 
-  it('[O-1] MCP tools/list serves exactly the documented 19 tools', async () => {
-    const init = await mcp.request('initialize', {});
+  it('[O-1] MCP tools/list serves exactly the documented 20 tools', async () => {
+    const init = await mcp.init(TEST_HOST);
     assert.equal(init.result.serverInfo.name, 'specialist-subagents');
     assert.equal(init.result.serverInfo.version, packageInfo.version);
     const list = await mcp.request('tools/list', {});
     const names = list.result.tools.map((tool) => tool.name);
     assert.deepEqual([...names].sort(), TOOLS_EXPECTED, 'the tool set changed: update doc/connect.md (heading and table) and README along with this list');
-    assert.equal(names.length, 19);
+    assert.equal(names.length, 20);
+    const start = list.result.tools.find((tool) => tool.name === 'seat_start');
+    assert.deepEqual(start.inputSchema.properties.level.enum, ['standard', 'max']);
+    assert.match(start.description, /busy expert gets a parallel fork/);
+    assert.match(start.inputSchema.properties.seat.description, /busy.*fork/);
+    assert.deepEqual(list.result.tools.find((tool) => tool.name === 'skill_rollback').inputSchema.required, ['role', 'reason']);
 
     // The connection guide is what models read to learn the tools: its count and its table follow the shell.
     const skill = fs.readFileSync(path.join(REPO, 'doc', 'connect.md'), 'utf8');
@@ -86,26 +96,63 @@ describe('daemon + MCP shell + one dispatch', () => {
     for (const tool of list.result.tools) assert.equal(tool.inputSchema?.type, 'object', tool.name);
   });
 
-  it('--profile core hides the 4 skill-refinement tools and refuses calling them', async () => {
+  it('[S-7] --profile core hides the 5 refinement and rollback tools and refuses calling them', async () => {
     const coreMcp = startMcp(service, {}, ['--profile', 'core']);
     try {
-      await coreMcp.request('initialize', {});
+      await coreMcp.init(TEST_HOST);
       const list = await coreMcp.request('tools/list', {});
       const names = list.result.tools.map((tool) => tool.name).sort();
-      const hidden = ['candidate_decide', 'candidates', 'difficulty_decide', 'difficulty_report'];
+      const hidden = ['candidate_decide', 'candidates', 'difficulty_decide', 'difficulty_report', 'skill_rollback'];
       assert.deepEqual(names, TOOLS_EXPECTED.filter((name) => !hidden.includes(name)));
       const refused = await coreMcp.tool('difficulty_report', {});
       assert.equal(refused.isError, true);
       assert.match(refused.text, /disabled under tool profile "core"/);
+      const rollback = await coreMcp.tool('skill_rollback', { role: 'explorer', reason: 'test' });
+      assert.equal(rollback.isError, true);
+      assert.match(rollback.text, /disabled under tool profile "core"/);
     } finally {
       await coreMcp.close();
     }
   });
 
+  it('[S-7] Leader seats cannot list or call skill_rollback', async () => {
+    const lead = startMcp(service, LEAD_ENV);
+    try {
+      await lead.init(TEST_HOST);
+      const { tools } = (await lead.request('tools/list')).result;
+      assert.equal(tools.length, 8);
+      assert.equal(tools.some((tool) => tool.name === 'skill_rollback'), false);
+      const refused = await lead.tool('skill_rollback', { role: 'explorer', reason: 'test' });
+      assert.equal(refused.isError, true);
+      assert.match(refused.text, /unavailable in this seat/);
+    } finally {
+      await lead.close();
+    }
+  });
+
+  it('[S-7] rollback requires an explicit reason and refuses an in-seat request', async () => {
+    const args = { role: 'explorer', reason: '  ' };
+    const refused = await mcp.tool('skill_rollback', args);
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /reason is required/);
+    const http = await service.call('POST', '/skill-loop/rollback', args);
+    assert.equal(http.status, 400);
+    assert.match(http.json.error, /reason is required/);
+    const seat = await service.call('POST', '/skill-loop/rollback', {
+      role: args.role, reason: 'test', caller_seat: LEAD_ENV.SPECIALIST_CALLER_SEAT, force: true,
+    });
+    assert.equal(seat.status, 403);
+    await assert.rejects(
+      runCli(process.execPath, [path.join(REPO, 'bin', 'specialist-subagents.mjs'), 'rollback', args.role, '--reason', '--force'],
+        { env: service.env, cwd: service.root, windowsHide: true, timeout: 20000 }),
+      (err) => err.code === 2 && /rollback <role> --reason/.test(err.stdout),
+    );
+  });
+
   it('SPECIALIST_SUBAGENTS_CALLER_TITLE customizes the caller title in instructions and tool descriptions', async () => {
     const titledMcp = startMcp(service, { SPECIALIST_SUBAGENTS_CALLER_TITLE: '「マスター」' });
     try {
-      const init = await titledMcp.request('initialize', {});
+      const init = await titledMcp.init(TEST_HOST);
       assert.match(init.result.instructions, /Once 「マスター」 authorizes a task/);
       const list = await titledMcp.request('tools/list', {});
       const diff = list.result.tools.find((t) => t.name === 'difficulty_report');
@@ -117,7 +164,7 @@ describe('daemon + MCP shell + one dispatch', () => {
 
   it('the handshake carries the lead manual as instructions, and dispatch_guide serves it and the role guides', async () => {
     const manual = fs.readFileSync(path.join(REPO, 'dispatch', 'team-leader.md'), 'utf8');
-    const init = await mcp.request('initialize', {});
+    const init = await mcp.init(TEST_HOST);
     assert.equal(init.result.instructions, manual, 'instructions is the manual file as it stands');
     const again = await mcp.tool('dispatch_guide', {});
     assert.equal(again.text, manual);
@@ -138,11 +185,11 @@ describe('daemon + MCP shell + one dispatch', () => {
     const titled = startMcp(service, { SPECIALIST_SUBAGENTS_LANG: 'zh-CN', SPECIALIST_SUBAGENTS_CALLER_TITLE: 'operator' });
     try {
       const manual = fs.readFileSync(path.join(REPO, 'dispatch', 'zh-CN', 'team-leader.md'), 'utf8').replace(/^\uFEFF/, '');
-      assert.equal((await chinese.request('initialize', {})).result.instructions, manual);
+      assert.equal((await chinese.init(TEST_HOST)).result.instructions, manual);
       assert.equal((await chinese.tool('dispatch_guide', {})).text, manual);
       assert.match((await chinese.tool('dispatch_guide', { role: 'coder' })).text, /怎么用 coder/);
       assert.match((await chinese.tool('dispatch_guide', { role: 'product' })).text, /怎么用 product/);
-      const customized = (await titled.request('initialize', {})).result.instructions;
+      const customized = (await titled.init(TEST_HOST)).result.instructions;
       assert.equal(customized, manual.replaceAll('用户', 'operator'));
       const invalid = await chinese.tool('dispatch_guide', { role: 'zh-CN' });
       assert.equal(invalid.isError, true);
@@ -383,6 +430,7 @@ describe('daemon + MCP shell + one dispatch', () => {
       assert.match(final.text, /Usage:.*openai-codex\/gpt-6\.1-sol/);
       const chinese = startMcp(service, { SPECIALIST_SUBAGENTS_LANG: 'zh' });
       try {
+        await chinese.init(TEST_HOST);
         const translated = await chinese.tool('task_result', { run: reply.run });
         assert.match(translated.text, /后端尝试顺序：grok\/.* → codex\/gpt-6\.1-sol/);
         assert.match(translated.text, /用量：.*openai-codex/);
@@ -424,6 +472,149 @@ describe('daemon + MCP shell + one dispatch', () => {
 });
 });
 
+await describe('[O-7] per-run tier', { concurrency: false }, async () => {
+  const checked = checkSettings(
+    JSON.parse(fs.readFileSync(path.join(REPO, 'presets.json'), 'utf8')),
+    Object.keys(JSON.parse(fs.readFileSync(path.join(REPO, 'roles.json'), 'utf8'))),
+  );
+  const settings = checked.value;
+  const best = { mode: 'best', max: false };
+  const bolt = { mode: 'codex', max: true };
+
+  it('overrides best, stay_standard and global max without changing the backend chain', () => {
+    assert.equal(checked.error, undefined, checked.error);
+    for (const [role, choice, original, level, backends] of [
+      ['tester', best, 'standard', 'max'],
+      ['handyman', bolt, 'standard', 'max'],
+      ['leader', best, 'max', 'standard', ['claude', 'codex', 'antigravity']],
+      ['tester', bolt, 'max', 'standard'],
+    ]) {
+      const plain = planFor(role, settings, choice, { backends });
+      assert.equal(plain.chain[0].level, original);
+      const changed = planFor(role, settings, choice, { backends, level });
+      assert.deepEqual(changed.chain.map(step => step.kind), plain.chain.map(step => step.kind));
+      assert.ok(changed.chain.every(step => step.level === level));
+      assert.equal(changed.chain[0].effort, settings.levels[changed.chain[0].kind][level].effort);
+      if (backends) assert.deepEqual(changed.chain.map(step => step.kind), backends);
+    }
+  });
+
+  it('preserves native Codex search and quota reordering at the requested tier', () => {
+    const health = { codex: { ok: true, quota: { fiveHour: 100, weekly: 10 } } };
+    const moved = planFor('tester', settings, best, { health, nowMs: 0, level: 'max' });
+    assert.equal(moved.chain[0].kind, 'grok');
+    assert.ok(moved.chain.every(step => step.level === 'max'));
+    const options = { network: true, level: 'max' };
+    const web = planFor('web_researcher', settings, best, options);
+    assert.deepEqual(web.chain.map(step => step.kind), ['antigravity', 'codex', 'grok', 'claude', 'deepseek']);
+    assert.ok(web.chain.every(step => step.level === 'max'));
+    const pinned = planFor('web_researcher', settings, bolt, options);
+    assert.equal(pinned.chain[0].kind, 'codex');
+    const full = planFor('web_researcher', settings, bolt, { ...options, health, nowMs: 0 });
+    assert.deepEqual(full.chain.map(step => step.kind), ['grok', 'claude', 'antigravity', 'codex', 'deepseek']);
+    assert.ok(full.chain.every(step => step.level === 'max'));
+  });
+
+  it('normalizes tier names and rejects invalid values', () => {
+    for (const bad of ['ultra', 'MAXIMUM', 'maxish', 1, true, ['max'], { level: 'max' }]) {
+      assert.throws(() => normalizeLevel(bad), /level.*standard.*max/);
+      assert.throws(() => planFor('tester', settings, best, { level: bad }), /level.*standard.*max/);
+    }
+    for (const omitted of [undefined, null, '']) assert.equal(normalizeLevel(omitted), null);
+    assert.equal(normalizeLevel(' Max '), 'max');
+    assert.equal(normalizeLevel('STANDARD'), 'standard');
+  });
+
+  describe('HTTP and MCP dispatch', () => {
+    let service;
+    let mcp;
+    let work;
+    let echoLog;
+
+    function recorderRuntime(root) {
+      echoLog = path.join(root, 'level-echo.jsonl');
+      fs.writeFileSync(path.join(root, 'src', 'level-echo.mjs'), [
+        "import fs from 'node:fs';",
+        `const log = ${JSON.stringify(echoLog)};`,
+        "fs.appendFileSync(log, JSON.stringify({ level: process.env.SPECIALIST_SEAT_LEVEL ?? null }) + '\\n');",
+        "fs.writeFileSync(process.env.SPECIALIST_SEAT_RESULT, JSON.stringify({ model: 'fake/level-echo', expertise: 'level echo', tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 }, report: 'LEVEL-ECHO-ANSWER', difficulties: [] }));",
+      ].join('\n'));
+      const file = path.join(root, 'roles.json');
+      const roles = JSON.parse(fs.readFileSync(file, 'utf8'));
+      roles.explorer.spawn.args = ['src/level-echo.mjs', '--pi', '{runtime}', '--tools', 'read,grep,find,ls', '-p', '{task}'];
+      fs.writeFileSync(file, JSON.stringify(roles, null, 2));
+    }
+
+    before(async () => {
+      work = tempDir('ssa-level-');
+      service = await startService({ prepare: recorderRuntime });
+      mcp = startMcp(service);
+      await mcp.init(TEST_HOST);
+    });
+    after(async () => {
+      await mcp?.close();
+      await service?.stop();
+      if (work) fs.rmSync(work, { recursive: true, force: true });
+    });
+
+    async function dispatch(args) {
+      const out = await mcp.tool('seat_start', { cwd: work, ...args });
+      assert.equal(out.isError, false, out.text);
+      const reply = JSON.parse(out.text);
+      const waited = await mcp.tool('task_wait', { run: reply.run, timeout_seconds: 60 });
+      assert.equal(waited.isError, false, waited.text);
+      assert.match(waited.text, /done \(exit code 0\)/);
+      return reply;
+    }
+
+    it('refuses an invalid tier over HTTP and MCP before opening a seat or starting a process', async () => {
+      const seats = async () => (await service.call('GET', '/seats')).json.map(row => row.id);
+      const before = await seats();
+      const args = { role: 'explorer', task: 'LEVEL-BAD', cwd: work, level: 'ultra' };
+      const http = await service.call('POST', '/seat/start', args);
+      assert.equal(http.status, 400);
+      assert.match(http.json.error, /level.*standard.*max.*ultra/);
+      const reply = await mcp.tool('seat_start', args);
+      assert.equal(reply.isError, true);
+      assert.match(reply.text, /level.*standard.*max.*ultra/);
+      assert.deepEqual(await seats(), before);
+      assert.equal(fs.existsSync(echoLog), false);
+    });
+
+    it('applies max to one run and returns the same expert to standard without writing preferences', async () => {
+      const file = path.join(service.root, '.data', 'backend-prefer.json');
+      const preference = () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+      const before = preference();
+      const lastArgs = () => fs.readFileSync(service.env.FAKE_CODEX_CALLS, 'utf8').trim().split('\n')
+        .map(line => JSON.parse(line)).filter(call => !call.closing).at(-1).args;
+      const heavy = await dispatch({ role: 'tester', task: 'LEVEL-MAX-TASK', level: 'max' });
+      assert.equal(heavy.level, 'max');
+      assert.deepEqual(heavy.initial_route, { backend: 'codex', model: 'gpt-6.1-sol', level: 'max', effort: 'xhigh' });
+      assert.match(heavy.note, /tier for this run: max/);
+      assert.ok(lastArgs().includes('model_reasoning_effort="xhigh"'));
+      assert.equal(preference(), before);
+
+      const plain = await dispatch({ role: 'tester', task: 'LEVEL-DEFAULT-TASK' });
+      assert.equal(plain.seat, heavy.seat);
+      assert.equal(plain.initial_route.level, 'standard');
+      assert.equal('level' in plain, false);
+      assert.doesNotMatch(plain.note, /tier for this run/);
+      assert.ok(lastArgs().includes('model_reasoning_effort="medium"'));
+      assert.equal(preference(), before);
+    });
+
+    it('passes the override to a custom runner only for the requested run', async () => {
+      const echo = await dispatch({ role: 'explorer', task: 'LEVEL-ECHO-MAX', level: 'max' });
+      assert.equal(echo.level, 'max');
+      assert.equal(echo.initial_route, null);
+      const plain = await dispatch({ role: 'explorer', task: 'LEVEL-ECHO-DEFAULT' });
+      assert.equal('level' in plain, false);
+      const levels = fs.readFileSync(echoLog, 'utf8').trim().split('\n').map(line => JSON.parse(line).level);
+      assert.deepEqual(levels, ['max', '']);
+    });
+  });
+});
+
 await describe('task-wait', { concurrency: false }, async () => {
 // task_wait and task_result against the real daemon with a fake runtime (tests/fakes/fake-sleeper.mjs):
 // a run that ends while the caller waits, a run that outlasts the wait, the bridge answering other
@@ -454,11 +645,130 @@ describe('task_wait / task_result', () => {
     workdir = tempDir('ssa-work-');
     service = await startService({ env: { FAKE_SLEEPER_PIDS: path.join(scratch, 'pids.json') }, prepare: fakeRuntime });
     mcp = startMcp(service);
+    await mcp.init(TEST_HOST);
   });
   after(async () => {
     await mcp?.close();
     await service?.stop();
     for (const dir of [workdir, scratch]) if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  for (const [host, owner, antigravity] of [
+    ['antigravity-client', 'codex', true],
+    ['codex-mcp-client', 'claude-code', false],
+  ]) {
+    it(`[O-2] ${host} uses the handshake even when owner names another host`, async () => {
+      const cli = path.join(service.root, 'bin', 'specialist-subagents.mjs');
+      if (antigravity) {
+        fs.mkdirSync(path.dirname(cli), { recursive: true });
+        fs.copyFileSync(path.join(REPO, 'bin', 'specialist-subagents.mjs'), cli);
+      }
+      const client = startMcp(service, { SPECIALIST_SUBAGENTS_CODEX_NOTIFY: antigravity ? '1' : '0' });
+      const checkHint = (text, run = '<run>') => {
+        assert.doesNotMatch(text, /task_wait/);
+        if (antigravity) {
+          assert.ok(text.includes(`node "${cli.replaceAll('\\', '/')}" wait ${run}`), text);
+          assert.match(text, /background.*Antigravity.*wake/);
+        } else {
+          assert.match(text, /completion notification/i);
+          assert.ok(text.includes(`task_result (run=${run})`), text);
+          // The general manual also describes Antigravity's shell permissions.
+          // Only its wait instructions are inapplicable to this client.
+          assert.doesNotMatch(text, /CLI wait|\.mjs" wait|Antigravity.*(?:background|wake)|background.*Antigravity/i);
+        }
+      };
+      try {
+        const init = await client.init({ name: host, version: '1' });
+        checkHint(init.result.instructions);
+        assert.equal((await client.tool('dispatch_guide')).text, init.result.instructions);
+        const { tools } = (await client.request('tools/list')).result;
+        assert.deepEqual(tools.map(t => t.name).sort(), TOOLS_EXPECTED.filter(name => name !== 'task_wait'));
+        assert.doesNotMatch(JSON.stringify(tools), /task_wait/);
+        for (const name of ['seat_start', 'task_result']) checkHint(tools.find(t => t.name === name).description);
+
+        const reply = await client.tool('seat_start', { role: 'explorer', task: 'finish-after:2000', owner });
+        assert.equal(reply.isError, false, reply.text);
+        const { seat, run, next, codex_completion } = JSON.parse(reply.text);
+        assert.equal(codex_completion, undefined);
+        checkHint(next, run);
+        if (!antigravity) assert.match(next, /No completion notification registered/);
+        const refused = await client.tool('task_wait', { run });
+        assert.equal(refused.isError, true);
+        checkHint(refused.text, run);
+        checkHint((await client.tool('task_result', { run })).text, run);
+        checkHint((await client.tool('seat_show', { seat })).text, run);
+        if (antigravity) {
+          const { stdout } = await runCli(process.execPath, [cli, 'wait', String(run)], {
+            env: service.env, cwd: service.root, windowsHide: true, timeout: 20000,
+          });
+          assert.ok(stdout.includes(`Run #${run} ended`), stdout);
+          assert.match(stdout, /before\nafter/);
+        } else {
+          // Observe completion independently of the simulated Codex session.
+          await mcp.tool('task_wait', { run, timeout_seconds: 20 });
+        }
+        assert.match((await client.tool('task_result', { run })).text, /before\nafter/);
+      } finally {
+        await client.close();
+      }
+    });
+  }
+
+  it('[O-2] Codex keeps a nonblocking result path when notification registration fails', async () => {
+    const client = startMcp(service, { SPECIALIST_SUBAGENTS_CODEX_NOTIFY: '1' });
+    try {
+      await client.init({ name: 'Codex Desktop' });
+      const reply = await client.tool('seat_start', { role: 'explorer', task: 'finish-after:100' });
+      assert.equal(reply.isError, false, reply.text);
+      const { run, next, codex_completion } = JSON.parse(reply.text);
+      assert.equal(codex_completion.state, 'unavailable');
+      assert.ok(next.includes(`task_result (run=${run})`));
+      assert.match(next, /Completion notification not registered/);
+      assert.doesNotMatch(next, /task_wait|when notified|CLI wait/);
+      await mcp.tool('task_wait', { run, timeout_seconds: 20 });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('[O-2][R-6] core and Leader reject cached waits sent with the handshake', async () => {
+    for (const [name, hint] of [
+      ['Antigravity', /后台.*wait 123/],
+      [' CODEX-MCP-CLIENT ', /Codex.*task_result.*run=123/],
+    ]) {
+      for (const [env, count] of [[{ SPECIALIST_TOOL_PROFILE: 'core' }, 14], [LEAD_ENV, 7]]) {
+        const client = startMcp(service, { ...env, SPECIALIST_SUBAGENTS_LANG: 'zh' });
+        try {
+          const [init, refused] = await Promise.all([client.init({ name }), client.tool('task_wait', { run: 123 })]);
+          assert.doesNotMatch(init.result.instructions, /task_wait/);
+          assert.equal(refused.isError, true);
+          assert.match(refused.text, hint);
+          const { tools } = (await client.request('tools/list')).result;
+          assert.equal(tools.length, count);
+          assert.doesNotMatch(JSON.stringify(tools), /task_wait/);
+        } finally {
+          await client.close();
+        }
+      }
+    }
+  });
+
+  it('[O-2] other hosts keep blocking waits even when owner names Codex', async () => {
+    const client = startMcp(service);
+    try {
+      for (const name of ['claude-code', 'other-antigravity-client', 'other-codex-client', 'codex-proxy']) {
+        const init = await client.init({ name, version: '1' });
+        assert.match(init.result.instructions, /task_wait/);
+        const { tools } = (await client.request('tools/list')).result;
+        assert.deepEqual(tools.map(t => t.name).sort(), TOOLS_EXPECTED);
+      }
+      const reply = await client.tool('seat_start', { role: 'explorer', task: 'finish-after:100', owner: 'codex-mcp-client' });
+      const { run, next } = JSON.parse(reply.text);
+      assert.match(next, /task_wait/);
+      assert.match((await client.tool('task_wait', { run, timeout_seconds: 20 })).text, /ended/);
+    } finally {
+      await client.close();
+    }
   });
 
   it('[O-5] waits for a run to end and hands back its result, the report taken from the output when the runner left none', async () => {

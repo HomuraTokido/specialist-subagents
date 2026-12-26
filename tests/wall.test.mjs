@@ -7,6 +7,143 @@ import { loadStore } from './lib/store.mjs';
 import { execFileSync } from 'node:child_process';
 import { startMcp } from './lib/mcp.mjs';
 import { DatabaseSync } from 'node:sqlite';
+import { runInNewContext } from 'node:vm';
+import { renderSettingsHtml } from '../src/settings-page.mjs';
+
+// Exercise the page script with the model and effort selects and their adjacent text inputs.
+async function openSettings(lang, fetch) {
+  const elements = Object.fromEntries(['status', 'saved', 'save', 'reload', 'levels', 'best', 'order']
+    .map((id) => [id, { querySelectorAll: () => [] }]));
+  const decode = (s) => s.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
+  let controls = [];
+  Object.defineProperty(elements.levels, 'innerHTML', {
+    set(markup) {
+      controls = [...markup.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>(?:<input\b([^>]*)>)?/g)]
+        .map(([, attrs, options, input]) => {
+          const attributes = Object.fromEntries([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)]
+            .map(([, key, value]) => [key, decode(value)]));
+          const entries = [...options.matchAll(/<option value="([^"]*)"( selected)?>([^<]*)<\/option>/g)];
+          return {
+            getAttribute: (name) => attributes[name],
+            value: decode((entries.find((entry) => entry[2]) ?? entries[0])[1]),
+            options: entries.map((entry) => decode(entry[1])),
+            labels: entries.map((entry) => decode(entry[3])),
+            nextElementSibling: input && {
+              hidden: /\bhidden\b/.test(input),
+              value: decode(input.match(/value="([^"]*)"/)[1]),
+            },
+          };
+        });
+    },
+  });
+  const document = {
+    getElementById: (id) => elements[id],
+    querySelectorAll(selector) {
+      if (selector === '#levels [data-field]') return controls;
+      if (selector === '#levels select[data-field="model"]') return controls.filter((c) => c.getAttribute('data-field') === 'model');
+      return [];
+    },
+  };
+  const script = renderSettingsHtml(lang).match(/<script>([\s\S]*?)<\/script>/)[1];
+  await runInNewContext(script, { document, fetch });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  await settle();
+  return {
+    field: (kind, level, name = 'model') => controls.find((control) => control.getAttribute('data-field') === name
+      && control.getAttribute('data-kind') === kind && control.getAttribute('data-level') === level),
+    reload: async () => { elements.reload.onclick(); await settle(); },
+    save: () => elements.save.onclick(),
+  };
+}
+
+for (const [lang, customLabel] of [['en', 'Custom model…'], ['zh', '自定义模型…']]) {
+  it('[W-2] full model lists and custom names survive refresh, save and offline reopen (' + lang + ')', async () => {
+    const settings = JSON.parse(fs.readFileSync(path.join(REPO, 'presets.json'), 'utf8'));
+    const catalog = Object.fromEntries(Object.keys(settings.levels).map((kind) => [kind, {
+      models: [{ id: kind + '-first', efforts: ['low'] }, { id: kind + '-second' }],
+    }]));
+    let offline = false;
+    let savedSettings;
+    const fetch = async (url, options) => {
+      if (url.startsWith('/models') && offline) throw new Error('offline');
+      if (options?.method === 'POST') savedSettings = JSON.parse(options.body);
+      const body = url.startsWith('/models') ? { ...catalog, asked_at: '2026-12-08T00:00:00Z' }
+        : { settings: savedSettings ?? settings, roles: [] };
+      return { ok: true, json: async () => structuredClone(body) };
+    };
+    const choose = (select, value) => {
+      assert.ok(select.options.includes(value), value);
+      select.value = value;
+      select.onchange();
+    };
+    const page = await openSettings(lang, fetch);
+    for (const [kind, levels] of Object.entries(settings.levels)) {
+      for (const [level, preset] of Object.entries(levels)) {
+        const select = page.field(kind, level);
+        assert.deepEqual(select.options, [kind + '-first', kind + '-second', preset.model, '']);
+        assert.equal(select.labels.at(-1), customLabel);
+        assert.equal(select.value, preset.model);
+        assert.equal(select.nextElementSibling.hidden, true);
+      }
+    }
+
+    const standard = () => page.field('codex', 'standard');
+    const original = settings.levels.codex.standard.model;
+    const draft = 'vendor/model:"A&B"<v2>';
+    choose(standard(), '');
+    assert.equal(standard().nextElementSibling.hidden, false);
+    standard().nextElementSibling.value = '   ';
+    await page.save();
+    assert.equal(savedSettings, undefined, 'blank custom names never reach POST');
+    standard().nextElementSibling.value = draft;
+    choose(standard(), 'codex-second');
+    assert.equal(standard().nextElementSibling.hidden, true);
+    const other = page.field('claude', 'standard');
+    choose(other, '');
+    other.nextElementSibling.value = 'unused-draft';
+    choose(other, 'claude-second');
+    page.field('codex', 'standard', 'effort').value = 'low';
+    catalog.codex.models = [{ id: 'codex-new' }];
+    catalog.claude.models = [{ id: 'claude-new' }];
+    catalog.grok = { error: 'offline' };
+    await page.reload();
+    assert.deepEqual(standard().options, ['codex-new', 'codex-second', original, '']);
+    assert.equal(standard().value, 'codex-second');
+    assert.equal(standard().nextElementSibling.hidden, true);
+    assert.deepEqual(page.field('grok', 'max').options, [settings.levels.grok.max.model, '']);
+    choose(standard(), '');
+    assert.equal(standard().nextElementSibling.value, draft);
+    await page.reload();
+    assert.equal(standard().value, '');
+    assert.equal(standard().nextElementSibling.hidden, false);
+    assert.equal(standard().nextElementSibling.value, draft);
+    assert.ok(standard().options.includes(original));
+    await page.save();
+    assert.equal(savedSettings.levels.codex.standard.model, draft);
+    assert.equal(savedSettings.levels.claude.standard.model, 'claude-second');
+    assert.equal(savedSettings.levels.codex.standard.effort, 'low');
+    assert.deepEqual(savedSettings.levels.codex.max, settings.levels.codex.max);
+    assert.deepEqual(savedSettings.compact, settings.compact);
+    assert.equal(standard().value, draft);
+    assert.equal(standard().nextElementSibling.hidden, true);
+
+    catalog.codex.models.push({ id: draft }, { id: 'codex-last' });
+    await page.reload();
+    assert.deepEqual(standard().options, ['codex-new', draft, 'codex-last', '']);
+    assert.equal(standard().value, draft);
+    offline = true;
+    const reopened = await openSettings(lang, fetch);
+    assert.deepEqual(reopened.field('codex', 'standard').options, [draft, '']);
+    assert.equal(reopened.field('codex', 'standard').value, draft);
+    const heavy = () => reopened.field('codex', 'max');
+    choose(heavy(), '');
+    heavy().nextElementSibling.value = '__custom__';
+    await reopened.reload();
+    await reopened.save();
+    assert.equal(savedSettings.levels.codex.max.model, '__custom__');
+    assert.equal(savedSettings.levels.codex.standard.model, draft);
+  });
+}
 
 await describe('wall', { concurrency: false }, async () => {
   it('daemon language default follows the environment and explicit queries override it', async () => {

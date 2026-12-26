@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, describe, it } from 'node:test';
-import { codexUsageSince, agyArgs, agyDispatchProblem, agyUnattended, claudeArgs, claudeModel, codexCompactArgs, codexDispatchArgs, dispatchServer, grokEnv, sessionTurns, withBackendNote } from '../src/cli-runner.mjs';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { agyArgs, agyDispatchProblem, agyPrompt, agyReadRecovery, agyUnattended, codexExecEnv, codexUsageSince, claudeArgs, claudeModel, codexCompactArgs, codexDispatchArgs, dispatchServer, grokEnv, sessionTurns, withBackendNote } from '../src/cli-runner.mjs';
+import { agyReadProfile, codexMemberArgs, grokMemberEnv, piProjectContext } from '../src/member-context.mjs';
 import { LEAD_TOOLS } from '../src/lead-tools.mjs';
 import { codexQuotaIn, codexQuotaText, summarizeBackendHealth, DEFAULT_COMPACT, DEFAULT_CONTEXT_TOKENS, KINDS, checkCompact, checkSettings, compactFor, healthDbFile, loadSettings, planFor, readBackendHealth, readLatestCodexQuota, recordBackendOutcome, withAllKinds } from '../src/presets.mjs';
 import { sessionKind } from '../src/session-kind.mjs';
@@ -140,8 +141,134 @@ describe('the launchers carry the threshold', () => {
   });
 });
 
+it('[R-1] standalone Windows Codex seats do not inherit the desktop provisioning marker', () => {
+  const env = { CODEX_WINDOWS_REGISTERED_CORE: '1', Codex_Windows_Registered_Core: '1', CODEX_HOME: 'home', CODEX_PERMISSION_PROFILE: 'seat' };
+  assert.deepEqual(codexExecEnv(env, 'win32'), { CODEX_HOME: 'home', CODEX_PERMISSION_PROFILE: 'seat' });
+  assert.equal(env.CODEX_WINDOWS_REGISTERED_CORE, '1');
+  assert.equal(codexExecEnv(env, 'linux'), env);
+});
+
+describe('specialist input boundaries', () => {
+  const dirs = [];
+  let saved;
+  beforeEach(() => {
+    saved = process.env.SPECIALIST_SUBAGENTS_COMPACT_CONTEXT;
+    process.env.SPECIALIST_SUBAGENTS_COMPACT_CONTEXT = '1';
+  });
+  afterEach(() => {
+    if (saved === undefined) delete process.env.SPECIALIST_SUBAGENTS_COMPACT_CONTEXT;
+    else process.env.SPECIALIST_SUBAGENTS_COMPACT_CONTEXT = saved;
+  });
+  const sandbox = () => {
+    const root = tempDir('ssa-ctx-');
+    dirs.push(root);
+    const cwd = path.join(root, 'project');
+    fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
+    return { cwd, promptDir: path.join(root, 'run'), tools: ['read', 'grep', 'find', 'ls'] };
+  };
+  afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+
+  it('[R-1] disabling compact context keeps Codex, Grok and pi unchanged without disabling read-only agy', () => {
+    process.env.SPECIALIST_SUBAGENTS_COMPACT_CONTEXT = '0';
+    const ctx = sandbox();
+    const home = path.join(ctx.promptDir, 'home');
+    const env = { GROK_CLAUDE_HOOKS_ENABLED: 'true' };
+    fs.writeFileSync(path.join(ctx.cwd, 'AGENTS.md'), 'project-marker');
+    assert.deepEqual(codexMemberArgs(ctx, {}, home), []);
+    assert.equal(grokMemberEnv(ctx, env), env);
+    assert.equal(piProjectContext(ctx), '');
+    assert.match(agyReadProfile(ctx, home).project, /project-marker/);
+  });
+
+  it('[R-1][R-6] keeps projects and the full Leader and Refiner paths intact', () => {
+    const ctx = sandbox();
+    const home = path.join(ctx.promptDir, 'home');
+    const userSkill = path.join(home, '.agents', 'skills', 'shared');
+    fs.mkdirSync(userSkill, { recursive: true });
+    fs.writeFileSync(path.join(userSkill, 'SKILL.md'), 'user');
+    const args = codexMemberArgs(ctx, {}, home);
+    assert.ok(args.includes('features.plugins=false'));
+    assert.ok(args.at(-1).includes(path.join(userSkill, 'SKILL.md').split(path.sep).join('/')));
+    assert.ok(!args.at(-1).includes(ctx.cwd.split(path.sep).join('/')));
+    const env = { GROK_CLAUDE_HOOKS_ENABLED: 'true' };
+    for (const full of [{ dispatch: true }, { refiner: true }]) {
+      const seat = { ...ctx, ...full };
+      assert.deepEqual(codexMemberArgs(seat, {}, home), []);
+      assert.equal(grokMemberEnv(seat, env), env);
+      assert.equal(agyReadProfile(seat, home), null);
+      assert.equal(piProjectContext(seat), '');
+    }
+    const grok = grokMemberEnv(ctx, env);
+    assert.equal(grok.GROK_CLAUDE_AGENTS_ENABLED, 'false');
+    assert.equal(grok.GROK_CLAUDE_MCPS_ENABLED, 'false');
+    assert.equal(grok.GROK_CURSOR_MCPS_ENABLED, 'false');
+    assert.equal(grok.GROK_CLAUDE_HOOKS_ENABLED, 'true');
+    assert.equal(env.GROK_CURSOR_MCPS_ENABLED, undefined);
+    fs.mkdirSync(path.join(ctx.cwd, '.claude'));
+    fs.writeFileSync(path.join(ctx.cwd, '.mcp.json'), '{}');
+    assert.deepEqual(grokMemberEnv(ctx, env), env);
+  });
+
+  it('[R-1][C-1] only plain, read-only work receives a run-local agy profile', () => {
+    const ctx = sandbox();
+    const home = path.join(ctx.promptDir, 'home');
+    fs.writeFileSync(path.join(ctx.cwd, 'AGENTS.md'), 'project-marker');
+    assert.match(piProjectContext(ctx), /project-marker/);
+    assert.equal(piProjectContext({ ...ctx, previous: { kind: 'pi' } }), '');
+    assert.equal(piProjectContext({ ...ctx, scratch: true }), '');
+    for (const extra of [{ network: true }, { tools: ['read', 'bash'] }, { writes: true }]) {
+      assert.equal(agyReadProfile({ ...ctx, ...extra }, home), null);
+    }
+    const cwd = path.join(ctx.cwd, 'child');
+    fs.mkdirSync(cwd);
+    assert.match(piProjectContext({ ...ctx, cwd }), /project-marker/);
+    fs.writeFileSync(path.join(cwd, 'AGENTS.md'), 'nested-rule');
+    assert.match(piProjectContext({ ...ctx, cwd }), /project-marker[\s\S]*nested-rule/);
+    fs.writeFileSync(path.join(cwd, 'GEMINI.md'), 'child-marker');
+    const profile = agyReadProfile({ ...ctx, cwd }, home);
+    assert.match(profile.project, /project-marker[\s\S]*child-marker/);
+    const [, dir, flag, name] = profile.args;
+    assert.equal(flag, '--agent');
+    assert.equal(path.dirname(dir), ctx.promptDir);
+    const agent = fs.readFileSync(path.join(dir, '.agents', 'agents', name + '.md'), 'utf8');
+    assert.match(agent, /inheritCustomizations: false\ninheritMcp: false\ntools:\n  - read_file\n---/);
+    assert.doesNotMatch(agent, /project-marker|child-marker/);
+    const other = { ...ctx, cwd, promptDir: path.join(ctx.promptDir, 'next') };
+    fs.writeFileSync(path.join(cwd, 'GEMINI.md'), '@[include](other.md)');
+    assert.equal(agyReadProfile(other, home), null);
+    fs.writeFileSync(path.join(cwd, 'GEMINI.md'), 'updated');
+    fs.mkdirSync(path.join(ctx.cwd, '.agents'));
+    assert.equal(agyReadProfile(other, home), null);
+    assert.equal(fs.existsSync(other.promptDir), false);
+  });
+});
+
 // 2026-10-21: Antigravity CLI (`agy`) joined as the fifth backend, before DeepSeek.
 describe('the Antigravity backend', () => {
+  it('[R-1] remind read-only seats on resume and correct a denied command once in the same conversation', async () => {
+    const tools = ['read', 'grep', 'find', 'ls'];
+    for (const id of [null, 'previous']) assert.match(agyPrompt(tools, id, 'task'), /read_file.*run_command/);
+    assert.equal(agyPrompt(['bash'], 'previous', 'task'), 'task');
+    for (const id of [null, 'previous']) assert.doesNotMatch(agyPrompt(tools, id, 'handoff', true), /read_file|run_command/);
+    const error = 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for';
+    const run = { id: 'thread', error, onlyReads: true, usage: [1], toolCalls: 1, toolErrors: [] };
+    let calls = 0;
+    const result = await agyReadRecovery(run, tools, async (id, prompt) => {
+      calls++;
+      assert.equal(id, 'thread');
+      assert.match(prompt, /read_file/);
+      return { ...run, usage: [2] }; // another refusal must stop here
+    });
+    assert.equal(calls, 1);
+    assert.deepEqual(result.usage, [1, 2]);
+    assert.equal(result.toolCalls, 2);
+    for (const skip of [{ onlyReads: false }, { id: null }, { error: 'quota exceeded' }]) {
+      const failed = { ...run, ...skip };
+      assert.equal(await agyReadRecovery(failed, tools, assert.fail), failed);
+    }
+    assert.equal(await agyReadRecovery(run, ['bash'], assert.fail), run);
+  });
+
   it('a saved order from before it gets it in front of deepseek instead of losing the whole file', () => {
     assert.deepEqual(withAllKinds(['grok', 'codex', 'claude', 'deepseek']), ['grok', 'codex', 'claude', 'antigravity', 'deepseek']);
     assert.deepEqual(withAllKinds(['codex', 'grok', 'claude']), ['codex', 'grok', 'claude', 'antigravity'], 'no deepseek: appended, the check then refuses');
@@ -227,13 +354,13 @@ describe('[R-6] the Lead role', () => {
     assert.equal(codex[3], 'mcp_servers.specialist_subagents.default_tools_approval_mode="approve"', 'approval_policy never would refuse the calls otherwise');
   });
 
-  it('[R-6] Antigravity: a Lead runs only with the server registered and every Lead tool granted', () => {
+  it('[R-6] Antigravity: a Lead runs only with the server registered and every visible Lead tool granted', () => {
     const home = tempDir('ssa-agy-home-');
     const dir = path.join(home, '.gemini', 'config');
     fs.mkdirSync(dir, { recursive: true });
     assert.match(agyDispatchProblem(home), /has no specialist-subagents MCP server/);
     fs.writeFileSync(path.join(dir, 'mcp_config.json'), JSON.stringify({ mcpServers: { 'specialist-subagents': { command: 'node' } } }));
-    const grants = LEAD_TOOLS.map((tool) => `mcp(specialist-subagents/${tool})`);
+    const grants = LEAD_TOOLS.filter(tool => tool !== 'task_wait').map((tool) => `mcp(specialist-subagents/${tool})`);
     const write = (allow) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ userSettings: { globalPermissionGrants: { allow } } }));
     write(['command(Get-Item)', ...grants.slice(1)]);
     const problem = agyDispatchProblem(home);
@@ -280,6 +407,57 @@ describe('the threshold reaches the process the service starts', () => {
     while (dirs.length) fs.rmSync(dirs.pop(), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   });
 
+  it('[O-7][R-7] Codex max runs Web Researcher with native search on fresh and resumed read-only calls', async () => {
+    const service = await startService();
+    services.push(service);
+    const role = 'web_researcher';
+    const { model, effort } = presetsOf().levels.codex.max;
+    assert.equal((await service.call('POST', '/backend', { mode: 'codex', max: true })).status, 200);
+    const web = (await service.call('GET', '/roles')).json.find(row => row.id === role);
+    assert.deepEqual(web.route.chain, ['codex', 'grok', 'claude', 'antigravity', 'deepseek']);
+    for (const task of ['first query', 'follow-up query']) {
+      const { status, json, text } = await service.call('POST', '/seat/start', { role, domain: 'ai', task });
+      assert.equal(status, 200, text);
+      assert.deepEqual(json.initial_route, { backend: 'codex', model, level: 'max', effort });
+      assert.equal((await service.waitSeat(json.seat)).seat.state, 'done', service.log());
+    }
+    const calls = readLog(service.env.FAKE_CODEX_CALLS);
+    assert.deepEqual(calls.map(call => call.closing), [false, true, false, true]);
+    const work = calls.filter(call => !call.closing);
+    assert.deepEqual(work.map(call => call.args.includes('resume')), [false, true]);
+    for (const { args, prompt, closing } of calls) {
+      assert.deepEqual(args.slice(0, 2), ['--search', 'exec']);
+      assert.equal(args.filter(arg => arg === '--search').length, 1);
+      assert.equal(args[args.indexOf('-s') + 1], 'read-only');
+      assert.equal(args[args.indexOf('-m') + 1], model);
+      assert.ok(!args.some(arg => arg.includes('network_access')));
+      assert.ok(args.includes(`model_reasoning_effort="${effort}"`));
+      if (closing) {
+        assert.ok(args.includes('resume'));
+        continue;
+      }
+      assert.ok(prompt.includes(web.backend_notes.codex));
+      assert.ok(!prompt.includes(web.backend_notes.antigravity));
+    }
+  });
+
+  for (const source of ['web', '--network']) {
+    it(`[R-7] ${source} alone enables Codex search`, async () => {
+      const service = await startService({
+        prepare: editRole('web_researcher', spec => {
+          if (source === 'web') spec.spawn.args = spec.spawn.args.filter(arg => arg !== '--network');
+          else spec.grant = spec.grant.filter(grant => grant !== 'web');
+        }),
+      });
+      services.push(service);
+      await service.call('POST', '/backend', { mode: 'codex', max: false });
+      const started = await service.call('POST', '/seat/start', { role: 'web_researcher', domain: 'ai', task: 'query' });
+      assert.equal(started.status, 200, started.text);
+      assert.equal((await service.waitSeat(started.json.seat)).seat.state, 'done', service.log());
+      assert.deepEqual(readLog(service.env.FAKE_CODEX_CALLS)[0].args.slice(0, 2), ['--search', 'exec']);
+    });
+  }
+
   // One coder run to its end on the service; the backend is the one the choice names.
   async function oneRun({ mode, env = {}, prepare = null }) {
     const scratch = tempDir('ssa-compact-');
@@ -308,6 +486,8 @@ describe('the threshold reaches the process the service starts', () => {
     const { codexCalls } = await oneRun({ mode: 'codex' });
     assert.ok(codexCalls.length >= 1);
     for (const call of codexCalls) {
+      assert.equal(call.args.includes('--search'), false);
+      assert.equal(flag(call.args, 'web_search'), 'web_search="disabled"');
       assert.equal(flag(call.args, 'model_auto_compact_token_limit'), 'model_auto_compact_token_limit=784800');
       assert.equal(flag(call.args, 'model_context_window'), 'model_context_window=872000');
     }
@@ -394,6 +574,7 @@ describe('the startup gate refuses a boundary that does not match the role', () 
   });
 
   it('[R-7] backend_notes that is not an object, names an unknown backend, or holds an empty note', async () => {
+    await refused('web_researcher', (spec) => { spec.backend_notes.codex = ''; }, /web_researcher: backend_notes\.codex must be a nonempty string/);
     await refused('web_researcher', (spec) => { spec.backend_notes = ['antigravity']; }, /web_researcher: backend_notes must be an object/);
     await refused('web_researcher', (spec) => { spec.backend_notes = { gemini: '用 gemini 的搜索' }; }, /web_researcher: unknown backend gemini in backend_notes/);
     await refused('web_researcher', (spec) => { spec.backend_notes = { antigravity: '   ' }; }, /web_researcher: backend_notes\.antigravity must be a nonempty string/);
@@ -410,6 +591,9 @@ describe('the startup gate refuses a boundary that does not match the role', () 
     }
     const roles = JSON.parse(fs.readFileSync(path.join(REPO, 'roles.json'), 'utf8'));
     assert.match(roles.web_researcher.backend_notes.antigravity, /search_web/);
+    const note = roles.web_researcher.backend_notes.codex;
+    assert.match(note, /web_search/);
+    assert.match(note, /无需.*shell.*授权/);
   });
 
   it('[R-3] the untouched roles.json passes the same gate', async () => {
@@ -722,4 +906,26 @@ await describe('backend-health and codex quota regressions', { concurrency: fals
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });
+});
+
+it('[O-5] only a resolved missing Gemini key can requalify early; the next run confirms recovery', () => {
+  const root = tempDir('ssa-agy-retry-');
+  const nowMs = 1_800_000_000_000;
+  const health = (hasGeminiKey) => readBackendHealth(root, { sessionsDir: path.join(root, 'empty'), nowMs: nowMs + 3000, hasGeminiKey }).antigravity;
+  const fail = (reason) => recordBackendOutcome(root, 'antigravity', { ok: false, reason, nowMs });
+  try {
+    fail('antigravity 没跑起来（GEMINI_API_KEY environment variable is not set.）');
+    assert.equal(health(() => false).ok, false);
+    assert.equal(health(() => true).retryPending, true);
+    assert.equal(health(() => false).ok, false, 'a probe must not persist success');
+    for (const reason of ['429 quota exceeded', '401 unauthorized', 'process failed']) {
+      fail(reason);
+      assert.equal(health(assert.fail).ok, false);
+    }
+    recordBackendOutcome(root, 'antigravity', { ok: true, nowMs: nowMs + 1000 });
+    assert.equal(health(assert.fail).ok, true);
+    assert.equal(health(assert.fail).retryPending, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

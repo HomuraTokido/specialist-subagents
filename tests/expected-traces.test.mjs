@@ -87,7 +87,14 @@ describe('the matcher on the rules in roles.json', () => {
     assert.equal(exit1(`${PWSH} 'npm run build && rg -n oldName src'`), null);
     assert.equal(exit1('git commit -m "drop grep fallback"'), null, 'nothing to commit, with grep in the message');
     assert.equal(exit1('node scripts/build.mjs | grep -v warn'), null, 'a build piped into grep is a build');
-    assert.equal(exit1('cd src && rg oldName'), null, 'two statements count, cd included');
+    assert.ok(exit1('cd src && rg oldName'), 'a single leading cd && prefix is stripped so repo-scoped searches match');
+    assert.ok(exit1('cd "/tmp/my repo" && grep -n oldName src/a.mjs'), 'quoted path in leading cd && is also stripped');
+    assert.equal(
+      expectedRule(c, { kind: 'error', tool: 'bash', command: 'cd nope && rg oldName', exit_code: 1, missing: commandMissing('bash: cd: nope: No such file or directory') }),
+      null,
+      'a failing cd itself is caught by commandMissing and still counts as a difficulty',
+    );
+    assert.equal(exit1('cd src && npm run build && rg oldName'), null, 'extra statements after cd still count');
     assert.equal(exit1('rg oldName\nrg old_name'), null, 'a script of several lines');
   });
 
@@ -97,6 +104,9 @@ describe('the matcher on the rules in roles.json', () => {
     assert.equal(soleCommand(`pwsh.exe -NoProfile -ExecutionPolicy Bypass -Command 'npm test'`), 'npm test');
     assert.equal(soleCommand(`/bin/bash -lc 'pytest -q'`), 'pytest -q');
     assert.equal(soleCommand('cmd.exe /d /s /c "findstr /s x *.mjs"'), 'findstr /s x *.mjs');
+    assert.equal(soleCommand('cd /repo/work && grep -n foo src/a.mjs'), 'grep -n foo src/a.mjs');
+    assert.equal(soleCommand('cd "/repo/with space" && rg -n foo src | head -20'), 'rg -n foo src');
+    assert.equal(soleCommand('cd /repo/work && npm run build && rg foo'), null);
     assert.equal(soleCommand('npm test 2>&1 | tail -n 50'), 'npm test 2>&1');
     assert.equal(soleCommand('cd a; npm test'), null);
     assert.equal(soleCommand('false || npm test'), null);
@@ -404,6 +414,8 @@ describe('the service writes only what counts (Codex through cli-runner, DeepSee
   });
 
   it('[S-1] web_researcher on DeepSeek: the rules reach seat-runner, so its honest 查不到 is not written', async () => {
+    // A web role can also use Codex. Select the backend this test exercises.
+    assert.equal((await service.call('POST', '/backend', { mode: 'deepseek', max: false })).status, 200);
     assert.deepEqual(await run('web_researcher'), []);
     const { json } = await service.call('GET', '/difficulties');
     assert.equal(json.classes.some((c) => c.role === 'web_researcher'), false);

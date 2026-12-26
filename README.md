@@ -159,7 +159,7 @@ Code fonts prefer installed Maple Mono CN, or `MapleMono-CN-Regular.ttf` / `Mapl
 
 `src/cli-runner.mjs` supports subscription CLIs `codex`, `grok`, `claude`, and Antigravity's `agy`; metered DeepSeek uses `pi` through `src/seat-runner.mjs`. `SPECIALIST_AGY_BIN` overrides `agy`'s path; an explicitly empty or nonexistent override does not fall back.
 
-[presets.json](./presets.json) defines order, `standard` / `max` models, effort, context sizes, compaction, and per-role `best` choices. Current examples: Codex `gpt-6.1-sol`, Antigravity standard `gemini-4-hydrogen-medium`, max `claude-opus-5-5-high`. The wall offers best defaults, a named backend, and lightning (`max`) tier; overrides live in `.data/backend-prefer.json` and `.data/presets.json`. Best defaults prioritize role fit and capability without cost preference; routing still considers health and quota. Network roles skip Codex on all platforms because its default sandbox lacks external networking. High-threshold Codex compaction (`compact.codex` / `model_context_window`) and pending end-to-end evidence: [doc/impl/compaction.md](./doc/impl/compaction.md).
+[presets.json](./presets.json) defines order, `standard` / `max` models, effort, context sizes, compaction, and per-role `best` choices. Current examples: Codex `gpt-6.1-sol`, Antigravity standard `gemini-4-hydrogen-medium`, max `claude-opus-5-5-high`. The wall offers best defaults, a named backend, and lightning (`max`) tier; overrides live in `.data/backend-prefer.json` and `.data/presets.json`. Best defaults prioritize role fit and capability without cost preference; routing still considers health and quota. Web-enabled roles can use Codex native search without opening shell network access. High-threshold Codex compaction (`compact.codex` / `model_context_window`) and pending end-to-end evidence: [doc/impl/compaction.md](./doc/impl/compaction.md).
 
 Before dispatch, `src/presets.mjs` combines `.data/backend-health.sqlite` (read-only legacy `.data/backend-health.json` compatibility when absent) with the latest local Codex rollout 5-hour/weekly quota readings. Authentication/subscription restrictions cool for **30 minutes**; exhausted quota until a known reset (**15-minute fallback** if unknown); startup failures for **5 minutes**. High pressure moves Codex later; explicit user pinning preserves its high-pressure preference unless full or cooling.
 
@@ -173,7 +173,15 @@ Failure **before work** can fall through to the next backend. Failure **after wo
 
 For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`. The leader sees dispatch/result/verdict tools; ordinary roles cannot delegate further.
 
-## MCP Tools: All 19
+## MCP tools by host and profile
+
+`seat_start` accepts `level: "standard"` or `"max"` for one run. A subsequent dispatch keeps the wall’s global settings. In Settings each model menu always shows the complete catalog, including any saved value currently absent from it. Choose **Custom model…** at the bottom to enter an unlisted model.
+
+After the MCP handshake, Codex and Antigravity omit `task_wait` and refuse cached calls to it. Follow `seat_start.next`. Codex uses a completion notification and `task_result` for the same run. If no notification was registered, retrieve the result by run ID later. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
+
+Two optional policies accept `1` (on) or `0` (off) in the service environment. `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` reduces ordinary worker context while retaining project rules. `SPECIALIST_SUBAGENTS_REFINE_BY_AGE` also checks low-volume roles every hour. With at least two new difficulties and the oldest at least 14 days old, it can dispatch a refiner and incur model usage. Adjust the thresholds with `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT` and `SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS`. Both policies are off by default. Existing five-item batch refinement stays enabled.
+
+Use `node bin/specialist-subagents.mjs rollback <role> --reason "why"` or `skill_rollback` to restore a previous backup. A missing backup blocks restoration. Inspect local edits before using `--force` to override the current file check.
 
 `src/mcp-stdio.mjs` owns no persistent state. At handshake it reads [dispatch/team-leader.md](./dispatch/team-leader.md) as MCP `instructions`; `dispatch_guide` serves the main or role-specific guide on demand. Public tool/CLI names and IDs such as `seat-coder-16` remain stable; a seat denotes a persistent specialist identity.
 
@@ -184,7 +192,7 @@ For roles with `dispatch`, `cli-runner` mounts this service's MCP and injects `S
 | Dispatch and results (4) | `seat_start`, `task_wait`, `task_result`, `task_cancel` | `seat_start` returns seat/run IDs immediately; accepts `cwd`, `domain`, `topic`, named `seat`, and `fork: "context" \| "fresh"`. `task_wait` blocks for the report; `task_result` retrieves it. `task_cancel` ends the process tree, keeping seat and ledger. |
 | Roles and seats (7) | `role_list`, `seat_list`, `seat_show`, `seat_rename`, `seat_close`, `seat_merge`, `seat_split` | Live role/backend/quota information; list, inspect, rename, archive, merge with handoff, or split by topic. |
 | Verdict and memory (3) | `seat_verdict`, `memory_write`, `memory_read` | `accepted` / `revised` / `rejected`; latter two feed difficulties. Memory: 4000 characters/item, 4096-byte injection budget; `fact` before `lesson` / `note`. |
-| Difficulties and evolution (4) | `difficulty_report`, `difficulty_decide`, `candidates`, `candidate_decide` | Inspect/adjudicate evidence; review skill candidate diffs and `enable` / `reject` / `defer` / `supersede`. Hidden and disabled under `--profile core`. |
+| Difficulties and evolution (5) | `difficulty_report`, `difficulty_decide`, `candidates`, `candidate_decide`, `skill_rollback` | Inspect/adjudicate evidence; review skill candidate diffs and `enable` / `reject` / `defer` / `supersede`. Hidden and disabled under `--profile core`. |
 | Dispatch guide (1) | `dispatch_guide` | Read the leader guide or `dispatch/<role>.md`. |
 
 ## Core Mechanisms
@@ -233,7 +241,7 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 | `pool` | Shows running tasks and the number of active experts in the last 30 days. An unreachable service reports an unknown pool without blocking. |
 | `wait <seat\|run> [--timeout s]` | Wait and print the same result as `task_result`. Default 6 hours, maximum 24; exit codes `0` done, `1` abnormal end, `2` usage error, `3` timeout. |
 | `refine <role>` | Request a skill-refinement eligibility check. |
-| `mcp` | Thin stdio forwarding shell; `--profile core` hides and disables four skill-refinement tools. Connects to an existing daemon without spawning one. |
+| `mcp` | Thin stdio forwarding shell; `--profile core` hides and disables five skill-refinement tools. Connects to an existing daemon without spawning one. |
 | `demo` | Real model dispatch after onboarding checks. |
 
 The pool counts open directory and domain experts that received work in the last 30 days. It excludes hand-off requests, one-shot seats, forks and refiners. Existing integrations can still use the per-role `text` from `GET /pool`. New clients can read `running`, `active_30d` and `summary`.
@@ -273,7 +281,7 @@ When an expert writes a hand-off, the service supplies its expertise, unfinished
 
 The OS owns daemon lifetime, preventing client Job Object / cgroup shutdown from ending active seats. Install separately:
 
-- Windows: `pwsh -File tools/install-watchdog.ps1` registers login entry `specialist-subagents-watchdog.vbs`, checks `/health` every minute, and starts an unreachable daemon.
+- Windows: `pwsh -File tools/install-watchdog.ps1 -Install` registers login entry `specialist-subagents-watchdog.lnk` (use `-Remove` instead of `-Install` to disable it), checks `/health` every minute, and starts an unreachable daemon.
 - macOS: `bash tools/install-watchdog.sh` registers a LaunchAgent.
 - Linux: `bash tools/install-watchdog-linux.sh` registers systemd user service `specialist-subagents-watchdog.service`; `--remove` uninstalls it.
 

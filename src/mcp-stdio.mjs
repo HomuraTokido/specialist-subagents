@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import packageInfo from '../package.json' with { type: 'json' };
 import { CodexCompletionBridge } from './codex-completion-bridge.mjs';
-import { LEAD_TOOLS } from './lead-tools.mjs';
+import { availableWithoutTaskWait, LEAD_TOOLS } from './lead-tools.mjs';
 import { resolveCallerTitle } from './role-contract.mjs';
 import { language, message } from './presets.mjs';
 import os from 'node:os';
@@ -206,7 +206,7 @@ async function api(method, route, body, signal) {
 const CALLER_SEAT = (process.env.SPECIALIST_CALLER_SEAT ?? '').trim() || null;
 const CALLER_DISPATCHES = process.env.SPECIALIST_CALLER_DISPATCH === '1';
 const LEAD_TOOL_SET = new Set(LEAD_TOOLS);
-const REFINEMENT_TOOLS = new Set(['difficulty_report', 'difficulty_decide', 'candidates', 'candidate_decide']);
+const REFINEMENT_TOOLS = new Set(['difficulty_report', 'difficulty_decide', 'candidates', 'candidate_decide', 'skill_rollback']);
 
 function resolveToolProfile(argv = process.argv.slice(2), env = process.env) {
   let profile = (env.SPECIALIST_TOOL_PROFILE ?? '').trim();
@@ -228,14 +228,45 @@ function resolveToolProfile(argv = process.argv.slice(2), env = process.env) {
 
 const TOOL_PROFILE = resolveToolProfile();
 
+// The stdio client's handshake selects the waiting strategy, independent of owner and backend.
+function isAntigravity() {
+  return typeof clientInfo?.name === 'string' && /^antigravity(?:[-_ ](?:client|cli|ide))?$/i.test(clientInfo.name.trim());
+}
+
+function isCodex() {
+  return typeof clientInfo?.name === 'string' && /^codex(?:[-_ ](?:mcp[-_ ]client|client|cli|desktop|app|tui))?$/i.test(clientInfo.name.trim());
+}
+
+function hostDisablesTool(name) {
+  return (isCodex() || isAntigravity()) && !availableWithoutTaskWait(name);
+}
+
+function hostWaitHint(run = '<run>', lang = resolveLang()) {
+  if (isCodex()) {
+    return message(
+      `Codex 派单后可继续其他工作。保留运行号，已登记完成通知时收到通知再用 task_result（run=${run}）取报告。不要轮询。`,
+      `In Codex, continue other work and keep the run number. If a completion notification was registered, use task_result (run=${run}) when notified. Do not poll.`,
+      lang,
+    );
+  }
+  if (!isAntigravity()) return null;
+  const command = `node "${CLI_FILE.replaceAll('\\', '/')}" wait ${run}`;
+  return message(
+    `在后台终端执行 ${command}，即可继续其他工作或结束本轮。命令结束后由 Antigravity 异步唤醒并带回报告。不要轮询。`,
+    `Run ${command} in a background terminal and continue other work or end the turn. Antigravity will wake you with the report when the command exits. Do not poll.`,
+    lang,
+  );
+}
+
 function visibleTool(name) {
+  if (hostDisablesTool(name)) return false;
   if (CALLER_SEAT) return CALLER_DISPATCHES && LEAD_TOOL_SET.has(name);
   if (TOOL_PROFILE === 'core') return !REFINEMENT_TOOLS.has(name);
   return true;
 }
 
 
-const TOOLS = [
+const toolsForHost = () => [
   {
     name: 'role_list',
     description: 'List the configured posts (roles): contract, tier, grant, deny_intent, spawn spec, and live dispatch route / backend quota health.',
@@ -244,24 +275,26 @@ const TOOLS = [
   {
     name: 'seat_start',
     description: [
-      'Hand a task to a role. Returns the seat, run and initial_route (planned backend and model, or null for a custom runner). Read task_result for actual execution after fallback. If the host has completion notification integration, continue other work or end this turn; the host notifies or wakes you when the run ends, then use task_result. No separate wait is needed. Only clients without that integration use a background CLI wait or task_wait: in Claude Code, start `node <this repo>/bin/specialist-subagents.mjs wait <seat>` as a background Bash command (run_in_background) and go on with other work; the host wakes you with its output when the command ends (the reply\'s `next` gives the exact command). If background commands are unavailable, use task_wait. Do not poll seat_show, seat_list, task_result or other status tools to wait.',
+      'Hand a task to a role. Returns the seat, run and initial_route (planned backend and model, or null for a custom runner). Read task_result for actual execution after fallback.',
+      hostWaitHint() ?? 'If the host has completion notification integration, continue other work or end this turn; the host notifies or wakes you when the run ends, then use task_result. No separate wait is needed. Only clients without that integration use a background CLI wait or task_wait: in Claude Code, start `node <this repo>/bin/specialist-subagents.mjs wait <seat>` as a background Bash command (run_in_background) and go on with other work; the host wakes you with its output when the command ends (the reply\'s `next` gives the exact command). If background commands are unavailable, use task_wait. Do not poll seat_show, seat_list, task_result or other status tools to wait.',
       'Whether to dispatch at all. Two hard vetoes come first: never dispatch work that needs several rounds of back-and-forth with you, and never dispatch in parallel two writes that touch the same files. Otherwise dispatch only when R clearly exceeds H — R is the raw material you would have to read into your own context doing it yourself, H is the handoff (writing the brief, checking on it, reading the report, verifying it) — and the likelier a redo, the higher the bar. The result has to be checkable in one sentence; if you cannot say how you will check it, split the task further or do it yourself.',
       'Whom: substantial work inside a role\'s domain goes to that role (code to coder, web research to web_researcher, and so on; role_list lists them). Small one-shot jobs of any kind (read a batch of material and return the conclusion, run a string of commands, make one small change) go to handyman, whose point is to save your tokens. Every role except handyman and leader turns the difficulties it meets into its own skill, so dispatching to the right role both saves you tokens and feeds that loop; handyman\'s chores are one-off, so its difficulties are recorded but never distilled into a skill (roles.json skill_loop: false).',
       'With cwd the task goes to that role\'s expert for that directory (seat_list with cwd says who that is): the seat that last worked there comes back with its session and is told what changed in the directory since (a large change starts it over). A role that roles.json marks expert_by "domain" (web_researcher) is recognised by its field of knowledge instead: pass domain (a short label, e.g. "ai", "biology") and the same domain returns to the same expert with its session; such a role refuses cwd, the seat\'s directory is the service\'s own (chosen per domain), and the directory-change notices do not apply to it. Refused when the concurrency limit is reached.',
-      'To continue with one specific expert, pass its seat id as seat (point dispatch): the task goes to exactly that expert, with its session and its record, whatever cwd or domain you would otherwise have to give. Refused, with the reason and what to do instead, when the seat does not exist, belongs to another role, is archived (the reply says why, and where its record went when it was merged), is a one-shot seat with nothing to continue, or is at work on another run right now. A cwd or domain passed along with seat must be the expert\'s own. The reply\'s note says who took the task, how many times it has been there, and why it was chosen (named, same directory, same field, newly opened).',
+      'To continue with one specific expert, pass its seat id as seat (point dispatch): an idle expert continues with its session and record, and a busy expert gets a parallel fork with its records, whatever cwd or domain you would otherwise have to give. Refused, with the reason and what to do instead, when the seat does not exist, belongs to another role, is archived (the reply says why, and where its record went when it was merged), or is a one-shot seat with nothing to continue. A cwd or domain passed along with seat must be the expert\'s own. The reply\'s note says who took the task, how many times it has been there, and why it was chosen (named, same directory, same field, newly opened).',
     ].join('\n\n'),
     inputSchema: {
       type: 'object',
       properties: {
         role: { type: 'string', description: 'Role id from role_list.' },
         task: { type: 'string', description: 'The task, in words.' },
-        seat: { type: 'string', description: 'Point dispatch: the seat id of the expert (from seat_list) that must take this task. It must be a living expert of this role and not busy. Leave it out to let the service pick the expert by cwd or domain.' },
+        seat: { type: 'string', description: 'Point dispatch: the seat id of the expert (from seat_list) that must take this task. It must be a living expert of this role. If busy, a parallel fork takes the task with the expert\'s records. Leave it out to let the service pick the expert by cwd or domain.' },
+        level: { type: 'string', enum: ['standard', 'max'], description: 'Override the tier for this run only. The global setting and later runs are unchanged.' },
         cwd: { type: 'string', description: 'Absolute path of the directory the task is about. It picks the expert: one seat per role per directory, kept across calls. Pass it to a directory role only. Without it the seat runs once in a scratch directory of the service, where relative paths reach nothing of yours, and no expert is kept.' },
         domain: { type: 'string', description: 'For a role recognised by domain (roles.json expert_by "domain", e.g. web_researcher): the field of knowledge the task is about, e.g. "ai" or "biology". The same domain returns to the same expert, which keeps its session; leading/trailing spaces are trimmed and English is lower-cased. Do not pass cwd to such a role. Directory roles ignore this and refuse a non-empty domain.' },
         owner: { type: 'string', description: 'Who asked for this seat.' },
         parent: { type: 'string', description: 'Parent seat or session, if any.' },
         topic: { type: 'string', description: 'Optional short label that splits one directory into several experts (the object is directory + topic). With a topic the task goes to the expert with exactly that topic, and a topic the directory has no expert for opens a new expert for it (the reply lists the directory\'s other experts, so a mistyped topic shows). Without one it goes to the directory\'s only expert, or, when there are several, to the one without a topic; with several and no topic-less one the call is refused and lists the candidates. Ignored when seat names an expert directly.' },
-        fork: { type: 'string', enum: ['context', 'fresh'], description: 'Hand the task to a fork of the expert (the one seat, cwd + topic or domain picks) instead of the expert itself, busy or not; the fork runs once and is closed, its record filed under the expert. "context": the fork starts from the expert\'s records, as the automatic fork of a busy expert does. "fresh": a new session with none of the expert\'s history (no session, records, hand-off, expertise note or backlog) — for falsifying or reviewing the expert\'s work, a second opinion that must not share its assumptions; its session never becomes the expert\'s. Where the object has no expert yet, a new expert takes the task as usual. Leave it out to hand the task to the expert itself.' },
+        fork: { type: 'string', enum: ['context', 'fresh'], description: 'Hand the task to a fork of the expert (the one seat, cwd + topic or domain picks) instead of the expert itself, busy or not; the fork runs once and is closed, its record filed under the expert. "context": the fork starts from the expert\'s records, as the automatic fork of a busy expert does. "fresh": a new session with none of the expert\'s history (no session, records, hand-off, expertise note or backlog) — for falsifying or reviewing the expert\'s work, a second opinion that must not share its assumptions; its session never becomes the expert\'s. Where the object has no expert yet, a new expert takes the task as usual. Leave it out to use the expert itself when idle or an automatic context fork when busy.' },
       },
       required: ['role', 'task'],
       additionalProperties: false,
@@ -328,7 +361,7 @@ const TOOLS = [
   },
   {
     name: 'task_wait',
-    description: 'Block until a run ends, then answer with its result (the same text task_result gives: status, usage, verdict, unfinished list, final report). Hosts with completion notification integration do not need this blocking wait: continue other work or end the turn, then use task_result when the host notifies or wakes you. Only clients without that integration use a background CLI wait or this blocking fallback. Name the run by seat (its newest run at the time of the call) or by run number. On timeout it says the run is still going and how long it has run; clients without completion notifications can call task_wait again to keep waiting. Do not poll seat_show, seat_list, task_result or other status tools to wait. Some clients cut a single tool call short on their own (Codex, for example, has a per-call timeout); keep timeout_seconds below that.',
+    description: 'Block until a run ends, then answer with its result (the same text task_result gives: status, usage, verdict, unfinished list, final report). Hosts with completion notification integration do not need this blocking wait: continue other work or end the turn, then use task_result when the host notifies or wakes you. Only clients without that integration use a background CLI wait or this blocking fallback. Name the run by seat (its newest run at the time of the call) or by run number. On timeout it says the run is still going and how long it has run; clients without completion notifications can call task_wait again to keep waiting. Do not poll seat_show, seat_list, task_result or other status tools to wait. Some clients cut a single tool call short on their own; keep timeout_seconds below that.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -342,7 +375,8 @@ const TOOLS = [
   },
   {
     name: 'task_result',
-    description: 'The result of one run: status, usage, verdict, the unfinished-work list it handed back, and its final report — the runner\'s own answer, without the tool-call lines of its output. The report is cut at max_chars (default 4000); when it is longer the reply names the file that holds all of it. Name the run by seat (its newest run) or by run number. A run still going says so: if the host has completion notification integration, continue other work or end the turn and read task_result after the host notifies or wakes you; only clients without that integration use a background CLI wait or task_wait. Do not poll status tools to wait.',
+    description: 'The result of one run: status, usage, verdict, the unfinished-work list it handed back, and its final report — the runner\'s own answer, without the tool-call lines of its output. The report is cut at max_chars (default 4000); when it is longer the reply names the file that holds all of it. Name the run by seat (its newest run) or by run number. '
+      + (hostWaitHint() ?? 'A run still going says so: if the host has completion notification integration, continue other work or end the turn and read task_result after the host notifies or wakes you; only clients without that integration use a background CLI wait or task_wait. Do not poll status tools to wait.'),
     inputSchema: {
       type: 'object',
       properties: {
@@ -527,6 +561,20 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'skill_rollback',
+    description: "Restore the skill backup from a role's last enabled version. A reason is required and recorded. The current skill is backed up so the rollback can itself be undone. Missing backups and manual edits are refused. Use force only after reviewing the edits.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        role: { type: 'string', description: 'Role id from role_list.' },
+        reason: { type: 'string', description: 'Why the previous skill should be restored.' },
+        force: { type: 'boolean', description: 'Allow overwriting reviewed manual edits to the current skill.' },
+      },
+      required: ['role', 'reason'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 // One reminder of each kind per client session: this bridge process lives as long as the client's
@@ -640,7 +688,7 @@ function runText(summary, { withSeat = false } = {}) {
   if (r.stderr_tail.length) lines.push(message(`stderr 最后几行：\n${r.stderr_tail.join('\n')}`, `Last stderr lines:\n${r.stderr_tail.join('\n')}`));
   if (!r.ended) {
     if (r.last_output) lines.push(message(`最近一行输出：${r.last_output}`, `Last output: ${r.last_output}`));
-    lines.push(message(`还没结束：宿主已有完成通知集成时，继续其他工作或结束本轮，完成时由宿主通知或唤醒，再用 task_result（run=${r.run}）取结果，无需阻塞 wait；没有完成通知集成时才用后台 CLI wait 或 task_wait（run=${r.run}），结束时直接带回报告。不要轮询 seat_show、seat_list、task_result 等状态来等待。`, `Still running: with host completion notifications, continue other work or end this turn, then read task_result (run=${r.run}) when notified. Otherwise use background CLI wait or task_wait (run=${r.run}). Do not poll status tools to wait.`));
+    lines.push(hostWaitHint(r.run) ?? message(`还没结束：宿主已有完成通知集成时，继续其他工作或结束本轮，完成时由宿主通知或唤醒，再用 task_result（run=${r.run}）取结果，无需阻塞 wait；没有完成通知集成时才用后台 CLI wait 或 task_wait（run=${r.run}），结束时直接带回报告。不要轮询 seat_show、seat_list、task_result 等状态来等待。`, `Still running: with host completion notifications, continue other work or end this turn, then read task_result (run=${r.run}) when notified. Otherwise use background CLI wait or task_wait (run=${r.run}). Do not poll status tools to wait.`));
     return lines.join('\n');
   }
   lines.push(r.verdict ? message(`验收：${r.verdict}`, `Verdict: ${r.verdict}`) : message(`验收：还没有。看过之后用 seat_verdict 记结论（seat=${seat.seat}, run=${r.run}）。`, `Verdict: not recorded. After review, use seat_verdict (seat=${seat.seat}, run=${r.run}).`));
@@ -770,6 +818,10 @@ export function readGuide(name, lang = resolveLang()) {
     raw = fs.readFileSync(path.join(DISPATCH_DIR, `${name}.md`), 'utf8');
   }
   raw = raw.replace(/^﻿/, '');
+  if (name === LEAD_GUIDE) {
+    const hint = hostWaitHint(undefined, lang);
+    if (hint) raw = raw.replace(/^- .*\btask_wait\b.*$/gm, () => `- ${hint}`);
+  }
   const custom = resolveCallerTitle();
   return custom ? raw.replace(/the user|用户/g, () => custom) : raw;
 }
@@ -795,9 +847,17 @@ function dispatchGuide(args) {
   return readGuide(role);
 }
 
-// Follow the host's completion notifications when integrated; otherwise use a background CLI wait
-// (for example, Claude Code's background Bash command) or task_wait. This is guidance, not host detection.
-function afterDispatch(seat) {
+function afterDispatch({ seat, run }) {
+  if (isCodex()) {
+    const target = run == null ? `seat=${seat}` : `run=${run}`;
+    // The bridge replaces this fallback on success and appends its reason on failure.
+    const status = codexCompletionBridge.enabled ? '' : message('本连接未登记完成通知。', 'No completion notification registered on this connection. ');
+    return status + message(
+      `保留派单记录，后续用 task_result（${target}）取报告，不要轮询。`,
+      `Keep the dispatch record and retrieve the report later with task_result (${target}). Do not poll.`,
+    );
+  }
+  if (isAntigravity()) return hostWaitHint(run ?? seat);
   const cliPath = CLI_FILE.replaceAll('\\', '/');
   return message(
     `派完就去做别的，不要守着等。宿主已有完成通知集成时，继续其他工作或结束本轮，完成时由宿主通知或唤醒，再用 task_result（seat=${seat}）取结果；无需另开 wait 或调用阻塞的 task_wait。没有完成通知集成时才用后台 CLI wait 或 task_wait：Claude Code 可用 Bash 的后台运行（run_in_background）跑 node "${cliPath}" wait ${seat}，命令结束时宿主会叫醒你，报告就在它的输出里；不能后台运行命令时用 task_wait（seat=${seat}）。不要轮询 seat_show、seat_list、task_result 等状态来等待。`,
@@ -830,10 +890,11 @@ const TOOL_HANDLERS = {
       topic: args.topic ?? null,
       seat: args.seat ?? null,
       fork: args.fork ?? null,
+      level: args.level ?? null,
       // R-6: the seat this bridge runs in, from the environment the service set; the daemon decides.
       caller_seat: CALLER_SEAT,
     })
-      .then((reply) => ({ ...reply, next: afterDispatch(reply.seat) }))
+      .then((reply) => ({ ...reply, next: afterDispatch(reply) }))
       .then(withReminder);
   },
   seat_verdict: (args) => {
@@ -852,6 +913,11 @@ const TOOL_HANDLERS = {
     if (args.state) query.set('state', args.state);
     const qs = query.toString();
     return (await api('GET', `/candidates${qs ? `?${qs}` : ''}`)).text;
+  },
+  skill_rollback: async (args) => {
+    if (!String(args.role ?? '').trim()) throw new Error('skill_rollback: role is required');
+    if (!String(args.reason ?? '').trim()) throw new Error('skill_rollback: reason is required');
+    return (await api('POST', '/skill-loop/rollback', { role: args.role, reason: args.reason, force: args.force === true })).text;
   },
   candidate_decide: async (args) => {
     if (args.id === undefined || args.id === null || args.id === '') throw new Error('candidate_decide: id is required');
@@ -986,7 +1052,7 @@ function hostOwner() {
 async function handleRequest(request) {
   const { id, method, params } = request;
   if (method === 'initialize') {
-    if (params?.clientInfo && typeof params.clientInfo === 'object') clientInfo = params.clientInfo;
+    clientInfo = params?.clientInfo ?? null;
     const result = { protocolVersion: PROTOCOL_VERSION, capabilities: { tools: {} }, serverInfo: SERVER_INFO };
     // InitializeResult.instructions is in the 2024-11-05 schema already; clients MAY put it in the system prompt.
     // A member seat has no tools here, so it gets no dispatching manual either.
@@ -998,7 +1064,7 @@ async function handleRequest(request) {
     return { jsonrpc: '2.0', id, result: {} };
   }
   if (method === 'tools/list') {
-    return { jsonrpc: '2.0', id, result: { tools: TOOLS.filter((tool) => visibleTool(tool.name)) } };
+    return { jsonrpc: '2.0', id, result: { tools: toolsForHost().filter((tool) => visibleTool(tool.name)) } };
   }
   if (method === 'tools/call') {
     const name = params?.name;
@@ -1006,6 +1072,13 @@ async function handleRequest(request) {
     const handler = TOOL_HANDLERS[name];
     if (!handler) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } };
     if (!visibleTool(name)) {
+      if (hostDisablesTool(name) && (!CALLER_SEAT || CALLER_DISPATCHES)) {
+        const run = Number.isSafeInteger(args.run) && args.run > 0 ? args.run : undefined;
+        const reason = isCodex()
+          ? message('Codex 已禁用阻塞等待。', 'Blocking waits are disabled in Codex. ')
+          : message('Antigravity 已禁用阻塞等待。', 'Blocking waits are disabled in Antigravity. ');
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: reason + hostWaitHint(run) }], isError: true } };
+      }
       if (!CALLER_SEAT && TOOL_PROFILE === 'core') {
         return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `specialist-subagents error: ${name} is disabled under tool profile "core" (skill-refinement loop tools require profile "full").` }], isError: true } };
       }
@@ -1014,7 +1087,7 @@ async function handleRequest(request) {
     }
     try {
       const value = await handler(args);
-      if (name === 'seat_start' && codexCompletionBridge.enabled && value && typeof value === 'object') {
+      if (name === 'seat_start' && !isAntigravity() && codexCompletionBridge.enabled && value && typeof value === 'object') {
         value.codex_completion = await codexCompletionBridge.register(value, params?._meta);
         if (value.codex_completion.state === 'watching') {
           value.next = message(
@@ -1083,7 +1156,8 @@ export function startMcpStdio() {
   };
   rl.on('line', (line) => {
     if (isLongCall(line)) {
-      handleLine(line).catch(report);
+      // Honor a handshake in the same chunk without queuing later requests behind a wait.
+      chain.then(() => handleLine(line)).catch(report);
       return;
     }
     chain = chain.then(() => handleLine(line)).catch(report);

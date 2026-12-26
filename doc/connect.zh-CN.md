@@ -94,16 +94,24 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 
 1. `role_list` → 期望 **9 个岗位**：`coder`、`explorer`、`product`、`tester`、`web_researcher`、`handyman`、`librarian`、`refiner`、`leader`，每个带 `grant` / `deny_intent` / `spawn`。
 2. `seat_start` `{ "role": "coder", "task": "不要使用任何工具。只输出一行：hello from coder" }` → 期望**立刻**返回 `{ "seat": "seat-coder-N", "state": "running", "note": "…", "next": "…" }`，`note` 是一句人话，说明交给了谁。派活**不阻塞**。这里故意不带 `cwd`，所以是一次性座位；带上 `cwd` 就会交给那个目录的专家（见 doc/PRD.md 的 E-3，原 FR-2）。web_researcher 例外：它按领域认专家，带 `domain` 不带 `cwd`，见第五节。
-3. 取结果。宿主已有完成通知集成时，继续其他工作或结束本轮，由宿主在完成后通知或唤醒，再用 `task_result` 读取结果，无需另开等待。下面的等待方式只适用于没有完成通知集成的客户端。Claude Code：用 Bash 的后台运行（`run_in_background`）跑 `node <本仓库>/bin/specialist-subagents.mjs wait seat-coder-N`（`seat_start` 回复的 `next` 里有完整命令），然后去做别的；这一单结束时命令退出，宿主把输出交给你。没有后台命令的客户端：`task_wait` `{ "seat": "seat-coder-N" }`。两者的输出都以「运行 #… 结束了」开头，状态是「完成（退出码 0）」，报告里有 `hello from coder`。
+3. 取结果。宿主已有完成通知集成时，继续其他工作或结束本轮，由宿主在完成后通知或唤醒，再用 `task_result` 读取结果，无需另开等待。下面的等待方式只适用于没有完成通知集成的客户端。Claude Code：用 Bash 的后台运行（`run_in_background`）跑 `node <本仓库>/bin/specialist-subagents.mjs wait seat-coder-N`（`seat_start` 回复的 `next` 里有完整命令），然后去做别的；这一单结束时命令退出，宿主把输出交给你。允许阻塞等待且没有后台命令的客户端可用 `task_wait` `{ "seat": "seat-coder-N" }`。两者的输出都以「运行 #… 结束了」开头，状态是「完成（退出码 0）」，报告里有 `hello from coder`。
 
 `seat_start.initial_route` 显示派单时首选的后端、模型、档位和推理强度。使用该单的 `run` 调用 `task_result` 或 `task_wait`，核对实际尝试的顺序和最终用量报告。自行选择模型的程序返回 `initial_route: null`。
 
 三步都过说明客户端接通并完成了这次真实派单，不代表所有岗位与后端都已验收。
 
-## 四、工具面（19 个）
+## 四、工具面（最多 20 个）
 
 返回都不带缩进；给组长读的几个（`seat_list`、`seat_show`、`task_wait`、`task_result`）默认是几行人话，原始存储结构要显式参数才给。
-默认暴露全部 19 个工具（`--profile full`）；只想用 subagent 编排、不启用 skill 演化闭环时，可传 `--profile core` 或设置 `SPECIALIST_TOOL_PROFILE=core`（隐藏 `difficulty_report`、`difficulty_decide`、`candidates`、`candidate_decide`，仅暴露 15 个工具）。
+完整工具集最多 20 个。`--profile core` 隐藏 5 个改进工具，最多 15 个。Codex 和 Antigravity 再各少一个阻塞等待工具。
+
+`seat_start` 可用 `level: "standard"` 或 `"max"` 指定单次档位，不改变全局设置或下一单。设置页展开时显示完整模型目录，已保存但暂时不在目录里的模型也会保留。需要输入其他名称时，选择列表末尾的“自定义模型…”。
+
+MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调用也会被拒绝。按 `seat_start.next` 操作。Codex 收到完成通知后按原 run 调用 `task_result`，未登记通知时稍后按 run 取回。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
+
+服务环境变量取 `1` 开启、`0` 关闭。`SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` 精简普通成员的上下文，保留项目规则。`SPECIALIST_SUBAGENTS_REFINE_BY_AGE` 每小时检查低频岗位，至少 2 条新困难且最早已满 14 天时也可派出 refiner，可能增加模型调用。条数和天数分别由 `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT`、`SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS` 调整。两项默认关闭，原有 5 条触发规则保留。
+
+如需恢复上一份备份，可用 `node bin/specialist-subagents.mjs rollback <岗位> --reason "原因"` 或 `skill_rollback`。没有备份时拒绝恢复。现行文件有手工改动时先核对，再决定是否用 `--force` 跳过当前文件校验。
 
 | 工具 | 用途 |
 |---|---|
@@ -126,11 +134,12 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 | `difficulty_decide` | 给账本里的一类困难记裁决：contract / dispatch / service / tool_or_project / accept |
 | `candidates` | skill 循环的候选版本：一个岗位攒满 5 条新困难，服务自动派 refiner 写出这个岗位 skill 的新版（完整正文 + 逐条依据），**不启用**。不带 `id` 列待核对的（和各岗位离下一次还差几条）；带 `id` 看全貌：它依据的 5 条困难、refiner 的逐条依据、对现行 skill 的差异、候选文件的路径。回复里出现"有一个 skill 候选版本待核对"的提醒时（一个客户端会话只提醒一次），告诉用户，或者带提醒里的 id 用它核对。启用写进外部 skills 目录之后，这个岗位从下一单起带的就是新版 |
 | `candidate_decide` | 核对候选版本：先用 `verdicts` 把它依据的每条困难判成 `real`（真困难）/ `invalid`（不成立）/ `sporadic`（偶发），再 `decision`：`enable`（判完且至少一条是真困难才行；把候选文件**此刻的内容**写进外部 skills 目录里这个岗位的 skill，记 `skill_versions`；依据"不成立""偶发"的改动要先在候选文件里删掉）/ `reject`（判完，要写 `note`，什么都不写）/ `defer`（先放着）。除了 `enable`，服务不会往任何 skill 里写东西；外部 skills 目录的 git 不动，提交由你来 |
+| `skill_rollback` | 恢复上一份备份。需要 `role` 和 `reason`，仅完整工具集可用。 |
 
 ## 五、规矩
 
 - **派不派、派给谁、brief 怎么写、怎么验收**：权威在 `dispatch/team-leader.md`（组长手册），见第六节。
-- **派完就去做别的，干完了宿主会叫你**：组长不守着员工干活。宿主已有完成通知集成时，直接继续其他工作或结束本轮，收到完成通知后用 `task_result` 读结果，不另开 wait。以下仅用于没有完成通知集成的客户端：Claude Code 里，`seat_start` 之后用 Bash 的后台运行（`run_in_background`）跑 `node <本仓库>/bin/specialist-subagents.mjs wait <座位号>`（回复的 `next` 给出完整命令），然后接着干别的或跟用户说话；这一单结束时命令退出，宿主叫醒你，报告就在它的输出里。退出码：0 完成，1 结束但没正常完成，3 等到超时还在跑（默认等 6 小时，`--timeout 秒` 改）。没有后台命令的客户端才用 `task_wait` 兜底；有的客户端对单次工具调用有自己的超时（例如 Codex），`timeout_seconds` 要设得比它短。任何客户端都不要用 `seat_show` 轮询。
+- **派完就去做别的，干完了宿主会叫你**：组长不守着员工干活。宿主已有完成通知集成时，直接继续其他工作或结束本轮，收到完成通知后用 `task_result` 读结果，不另开 wait。以下仅用于没有完成通知集成的客户端：Claude Code 里，`seat_start` 之后用 Bash 的后台运行（`run_in_background`）跑 `node <本仓库>/bin/specialist-subagents.mjs wait <座位号>`（回复的 `next` 给出完整命令），然后接着干别的或跟用户说话；这一单结束时命令退出，宿主叫醒你，报告就在它的输出里。退出码：0 完成，1 结束但没正常完成，3 等到超时还在跑（默认等 6 小时，`--timeout 秒` 改）。没有后台命令的客户端才用 `task_wait` 兜底；有的客户端对单次工具调用有自己的超时，`timeout_seconds` 要设得比它短。任何客户端都不要用 `seat_show` 轮询。
 - **派活带 `cwd`**：`seat_start` 的 `cwd` 是座位干活的目录，写活所在项目的**绝对路径**，目录必须已存在，否则直接拒绝、不开座位。不给 `cwd` 的座位在服务自己的一个空目录里跑，相对路径碰不到你的任何东西。按领域认专家的岗位（`roles.json` 里 `expert_by: "domain"`，现在是 web_researcher）反过来：带 `domain`、不带 `cwd`，同一领域回到同一个座位；派之前先 `seat_list` 看已有哪些领域，能复用就复用。要接着某一个专家干，把它的座位号给 `seat_start` 的 `seat`（点名派活）；目录用真实路径认（符号链接、junction 指到同一目录算同一个专家）。
 - **并发上限 10**：超了会被**直接拒绝**。服务没有队列，这是设计，不是缺陷。
 - **记忆是全客户端共享的**：你为某岗位写下的 `fact`，会被该岗位之后每一次运行注入（包括别的 agent 派出去的）。写了就一直在。
@@ -152,7 +161,7 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 
 - **岗位墙**：<http://127.0.0.1:43130/>（机器开着时才可达）。每张卡是一个岗位的简报：在岗/最近一次 + 成功·失败计数 + 失败最近发生在何时。组长不要拿它代替 `task_wait` / `task_result`：页面是给人看的。
 - **日志**：`.data/daemon.log`（服务的出生／退出／异常，出生行带父进程 pid），`.data/watchdog.log`（看门狗）。
-- **看门狗**：`tools/watchdog.mjs`，由启动项 `specialist-subagents-watchdog.vbs` 在登录时拉起，每分钟查一次端口。装/卸：`pwsh -File tools/install-watchdog.ps1`（`-Remove` 卸载）。
+- **看门狗**：`tools/watchdog.mjs`，由启动项 `specialist-subagents-watchdog.lnk` 在登录时拉起，每分钟查一次端口。装/卸：`pwsh -File tools/install-watchdog.ps1 -Install`（停用时将 `-Install` 替换为 `-Remove`）。
 - **岗位合同不在本文**：职责、工具面与边界由服务侧的 `roles.json` + `roles/<role>.md` 定义并注入运行时，岗位的外部 skill 跟在合同后面一起注入；调用方怎么用某个岗位，看本仓库 `dispatch/<role>.md`（`dispatch_guide` 带 `role`）。
 - **CLI**：`start` / `status` / `stop` / `seats` / `pool` / `wait` / `refine` / `mcp` / `demo`。全局 `--help` / `-h`、`--port`；启动 `--non-interactive`、`--reset-onboarding`。`demo` 使用一次性 daemon 和临时台账，不碰正在跑的服务，需可用后端并花一次真实用量。
 
@@ -168,7 +177,7 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 
 Antigravity 的 MCP 配置位于 `~/.gemini/config/mcp_config.json`（部分版本用 `~/.gemini/antigravity/mcp_config.json`）。无头 MCP 调用还需要 `~/.gemini/config/config.json` 中 `userSettings.globalPermissionGrants.allow` 的具体授权，例如 `mcp(specialist-subagents/seat_start)`；leader 需要 `src/lead-tools.mjs` 列出的全部工具授权。无人值守权限模式跳过授权检查，但仍需登记 MCP 服务。
 
-三种系统的看门狗安装入口：Windows `pwsh -File tools/install-watchdog.ps1`；macOS `sh tools/install-watchdog.sh`，模板 `tools/watchdog.plist`；Linux `sh tools/install-watchdog-linux.sh`。从普通用户终端安装。
+三种系统的看门狗安装入口：Windows `pwsh -File tools/install-watchdog.ps1 -Install`；macOS `sh tools/install-watchdog.sh`，模板 `tools/watchdog.plist`；Linux `sh tools/install-watchdog-linux.sh`。从普通用户终端安装。
 
 `GET /` 返回 HTML 岗位墙，`GET /wall` 返回 JSON。启用 SPECIALIST_SUBAGENTS_TOKEN 后，除 GET /health 外的请求均需 Bearer 请求头，普通浏览器地址栏不能附带该头；可用已认证本地代理或 HTTP 客户端。CLI/MCP 自动附带配置的 token。
 

@@ -86,15 +86,23 @@ Chinese dispatch originals live in `dispatch/zh-CN/`. `roles/*.md` deliberately 
 
 1. Call `role_list`: expect nine roles, including grant, deny_intent, and spawn metadata: coder, explorer, product, tester, web_researcher, handyman, librarian, refiner, leader.
 2. Call `seat_start` with `{"role":"coder","task":"Do not use tools. Output only: hello from coder"}`. It returns immediately with a seat ID, running state, selection note, and next action. Without cwd this is a one-shot seat; supply an existing absolute cwd for persistent directory experts. web_researcher requires domain and rejects cwd.
-3. With host completion notifications, continue other work and read `task_result` when notified. Otherwise run the returned CLI `wait` command in the background (Claude Code Bash: `run_in_background`), or use `task_wait` without background-command support. Expect a done result with the greeting.
+3. With host completion notifications, continue other work and read `task_result` when notified. Otherwise run the returned CLI `wait` command in the background (Claude Code Bash: `run_in_background`), or use `task_wait` if listed and no background command is available. Expect a done result with the greeting.
 
 `seat_start.initial_route` shows the planned backend, model, tier and reasoning effort. Use the same `run` with `task_result` or `task_wait` to check the attempt order and final usage report. Programs that choose their own model return `initial_route: null`.
 
 A real dispatch consumes backend usage. Do not poll seat_show, seat_list, or task_result to wait.
 
-## Tool surface (19 tools)
+## Tool surface (20 tools)
 
-The default full profile exposes all 19 tools. `mcp --profile core` or `SPECIALIST_TOOL_PROFILE=core` exposes 15, hiding difficulty_report, difficulty_decide, candidates, and candidate_decide.
+The full profile exposes up to 20 tools. `--profile core` hides five refinement tools, leaving up to 15. Codex and Antigravity omit one more tool for blocking waits.
+
+`seat_start` accepts `level: "standard"` or `"max"` for one run. A subsequent dispatch keeps the wall’s global settings. In Settings each model menu always shows the complete catalog, including any saved value currently absent from it. Choose **Custom model…** at the bottom to enter an unlisted model.
+
+After the MCP handshake, Codex and Antigravity omit `task_wait` and refuse cached calls to it. Follow `seat_start.next`. Codex uses a completion notification and `task_result` for the same run. If no notification was registered, retrieve the result by run ID later. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
+
+Two optional policies accept `1` (on) or `0` (off) in the service environment. `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` reduces ordinary worker context while retaining project rules. `SPECIALIST_SUBAGENTS_REFINE_BY_AGE` also checks low-volume roles every hour. With at least two new difficulties and the oldest at least 14 days old, it can dispatch a refiner and incur model usage. Adjust the thresholds with `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT` and `SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS`. Both policies are off by default. Existing five-item batch refinement stays enabled.
+
+Use `node bin/specialist-subagents.mjs rollback <role> --reason "why"` or `skill_rollback` to restore a previous backup. A missing backup blocks restoration. Inspect local edits before using `--force` to override the current file check.
 
 | Tool | Purpose |
 | --- | --- |
@@ -117,6 +125,7 @@ The default full profile exposes all 19 tools. `mcp --profile core` or `SPECIALI
 | `difficulty_decide` | Classify a difficulty as contract, dispatch, service, tool_or_project, or accept |
 | `candidates` | Pending skill candidates or details by id, evidence, diff, and file path |
 | `candidate_decide` | Classify supporting difficulties as real/invalid/sporadic; enable, reject with note, or defer |
+| `skill_rollback` | Restore the previous backup with `role` and `reason`. Full profile only. |
 
 Named dispatch validates role, object, archival state, and eligibility; busy persistent experts can use parallel instances according to the service contract. Directory identity follows real paths, including symlinks and junctions. Domain roles use domain names; inspect the roster and reuse them. Without a unique match, the service asks the caller to choose.
 
@@ -134,7 +143,7 @@ Roles except handyman and leader participate in the skill loop. Five new difficu
 
 Logs: `.data/daemon.log` records startup (including parent PID), shutdown, and exceptions; `.data/watchdog.log` records watchdog activity. The watchdog checks about once a minute. Install from a normal user terminal, not an agent host:
 
-- Windows: `pwsh -File tools/install-watchdog.ps1` (`-Remove` to uninstall).
+- Windows: `pwsh -File tools/install-watchdog.ps1 -Install` (`-Remove` to uninstall).
 - macOS: `sh tools/install-watchdog.sh`; the LaunchAgent template is `tools/watchdog.plist`.
 - Linux: `sh tools/install-watchdog-linux.sh` installs the user-level watchdog.
 

@@ -159,7 +159,7 @@ npm --prefix ../runtimes/pi install @earendil-works/pi-coding-agent@1.5.2
 
 `src/cli-runner.mjs` 支持订阅 CLI `codex`、`grok`、`claude`、Antigravity 的 `agy`；按量 DeepSeek 经 `src/seat-runner.mjs` 调用 `pi`。`SPECIALIST_AGY_BIN` 可覆盖 `agy` 路径，显式空值或不存在的路径均不回退。
 
-[presets.json](./presets.json) 定义后端顺序、`standard` / `max` 型号、思考档位、上下文容量、压缩参数和各岗位 `best`。当前例子：Codex `gpt-6.1-sol`、Antigravity 标准档 `gemini-4-hydrogen-medium`、高档 `claude-opus-5-5-high`。岗位墙可选最佳默认、指定后端及闪电（`max`）档，本机覆盖存于 `.data/backend-prefer.json` 和 `.data/presets.json`。最佳默认按岗位适配与能力选择，不按成本偏好选择；实际调度仍考虑健康与配额。联网岗位在全平台跳过默认沙箱无外网的 Codex。Codex 高阈值压缩（`compact.codex` / `model_context_window`）及待端到端实测说明见 [doc/impl/compaction.md](./doc/impl/compaction.md)。
+[presets.json](./presets.json) 定义后端顺序、`standard` / `max` 型号、思考档位、上下文容量、压缩参数和各岗位 `best`。当前例子：Codex `gpt-6.1-sol`、Antigravity 标准档 `gemini-4-hydrogen-medium`、高档 `claude-opus-5-5-high`。岗位墙可选最佳默认、指定后端及闪电（`max`）档，本机覆盖存于 `.data/backend-prefer.json` 和 `.data/presets.json`。最佳默认按岗位适配与能力选择，不按成本偏好选择；实际调度仍考虑健康与配额。获准联网的岗位可用 Codex 原生搜索，无需在 shell 中另开网络访问。Codex 高阈值压缩（`compact.codex` / `model_context_window`）及待端到端实测说明见 [doc/impl/compaction.md](./doc/impl/compaction.md)。
 
 派单前，`src/presets.mjs` 结合 `.data/backend-health.sqlite`（缺库时只读兼容旧 `.data/backend-health.json`）与本地 Codex rollout 最新 5 小时 / 周配额水位。认证或订阅受限冷却 **30 分钟**；配额耗尽按已知重置时间冷却，未知时兜底 **15 分钟**；启动故障冷却 **5 分钟**。高压时 Codex 后移；用户显式点名可保留高压首选，但满额或冷却时仍避让。
 
@@ -173,7 +173,15 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 带 `dispatch` 的岗位由 `cli-runner` 挂载本服务 MCP，并注入 `SPECIALIST_CALLER_SEAT` / `SPECIALIST_CALLER_DISPATCH`。`leader` 只见派单、结果、验收工具，普通岗位不能继续派人。
 
-## MCP 工具：全部 19 个
+## MCP 工具与宿主差异
+
+`seat_start` 可用 `level: "standard"` 或 `"max"` 指定单次档位，不改变全局设置或下一单。设置页展开时显示完整模型目录，已保存但暂时不在目录里的模型也会保留。需要输入其他名称时，选择列表末尾的“自定义模型…”。
+
+MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调用也会被拒绝。按 `seat_start.next` 操作。Codex 收到完成通知后按原 run 调用 `task_result`，未登记通知时稍后按 run 取回。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
+
+服务环境变量取 `1` 开启、`0` 关闭。`SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` 精简普通成员的上下文，保留项目规则。`SPECIALIST_SUBAGENTS_REFINE_BY_AGE` 每小时检查低频岗位，至少 2 条新困难且最早已满 14 天时也可派出 refiner，可能增加模型调用。条数和天数分别由 `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT`、`SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS` 调整。两项默认关闭，原有 5 条触发规则保留。
+
+如需恢复上一份备份，可用 `node bin/specialist-subagents.mjs rollback <岗位> --reason "原因"` 或 `skill_rollback`。没有备份时拒绝恢复。现行文件有手工改动时先核对，再决定是否用 `--force` 跳过当前文件校验。
 
 `src/mcp-stdio.mjs` 不自持状态；握手时读取 [dispatch/team-leader.md](./dispatch/team-leader.md) 作为 MCP `instructions`。`dispatch_guide` 按需提供总纲或单岗指南。公开工具名、CLI 名与 `seat-coder-16` 等标识保持稳定；座位表示持久 specialist 身份。
 
@@ -184,7 +192,7 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 | 派单与结果（4） | `seat_start`、`task_wait`、`task_result`、`task_cancel` | `seat_start` 立即返回座位号与 run 号，接受 `cwd`、`domain`、`topic`、点名 `seat` 与 `fork: "context" \| "fresh"`。`task_wait` 阻塞等报告；`task_result` 取结果；`task_cancel` 终止进程树，保留座位与台账。 |
 | 岗位与座位（7） | `role_list`、`seat_list`、`seat_show`、`seat_rename`、`seat_close`、`seat_merge`、`seat_split` | 实时岗位、后端与水位信息；名录、详情、改名、归档、合并并交接、按主题拆分。 |
 | 验收与记忆（3） | `seat_verdict`、`memory_write`、`memory_read` | `accepted` / `revised` / `rejected`，后两者进入困难账本。记忆单条 4000 字符，注入预算 4096 字节；`fact` 优先于 `lesson` / `note`。 |
-| 困难与演化（4） | `difficulty_report`、`difficulty_decide`、`candidates`、`candidate_decide` | 查看、裁决困难；审阅 skill 候选 diff，执行 `enable` / `reject` / `defer` / `supersede`。`--profile core` 隐藏并禁用此组。 |
+| 困难与演化（5） | `difficulty_report`、`difficulty_decide`、`candidates`、`candidate_decide`、`skill_rollback` | 查看、裁决困难；审阅 skill 候选 diff，执行 `enable` / `reject` / `defer` / `supersede`。`--profile core` 隐藏并禁用此组。 |
 | 派活指南（1） | `dispatch_guide` | 读取组长指南或 `dispatch/<role>.md`。 |
 
 ## 核心机制
@@ -233,7 +241,7 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 | `pool` | 一行显示执行中的任务数和近 30 天活跃专家数。服务不可用时显示未知，不阻塞。 |
 | `wait <seat\|run> [--timeout s]` | 等待结束，打印与 `task_result` 相同的结果。默认 6 小时，上限 24 小时；退出码 `0` 完成、`1` 异常结束、`2` 用法错误、`3` 超时。 |
 | `refine <role>` | 请求检查指定岗位是否符合 skill 提炼条件。 |
-| `mcp` | 薄 stdio 转发壳；`--profile core` 隐藏并禁用 4 个 skill 提炼工具。只连接现有 daemon，不自行拉起。 |
+| `mcp` | 薄 stdio 转发壳；`--profile core` 隐藏并禁用 5 个 skill 提炼工具。只连接现有 daemon，不自行拉起。 |
 | `demo` | 引导检查后进行真实模型派单。 |
 
 近 30 天接过业务的未归档目录或领域专家计入活跃数，排除交接、一次性座位、分身和 Refiner。`GET /pool` 的 `text` 保留分岗位统计，另提供 `running`、`active_30d` 和 `summary`。
@@ -273,7 +281,7 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 
 daemon 寿命由 OS 管理，避免客户端 Job Object / cgroup 结束时连带终止活跃座位。看门狗另行安装：
 
-- Windows：`pwsh -File tools/install-watchdog.ps1` 注册登录项 `specialist-subagents-watchdog.vbs`，每分钟检查 `/health`，不可达时拉起 daemon。
+- Windows：`pwsh -File tools/install-watchdog.ps1 -Install` 注册登录项 `specialist-subagents-watchdog.lnk`，每分钟检查 `/health`，不可达时拉起 daemon。
 - macOS：`bash tools/install-watchdog.sh` 注册 LaunchAgent。
 - Linux：`bash tools/install-watchdog-linux.sh` 注册 systemd 用户服务 `specialist-subagents-watchdog.service`；`--remove` 卸载。
 

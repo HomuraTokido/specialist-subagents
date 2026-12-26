@@ -6,6 +6,10 @@
 
 ### Added
 
+- Choose the tier for a single run or select a model from the full catalog, with a separate custom entry.
+- Use native Codex search for web roles, optional time-based refinement, compact context and manual rollback.
+- Use host-specific completion notifications or background waits on Codex and Antigravity. On Windows use `-Install` to create a headless login shortcut or `-Remove` to disable it.
+
 - [Product](./dispatch/product.md) is a read-only role you can call on demand to turn user-visible steps into acceptance cases. The caller chooses which cases to adopt.
 
 ### Changed

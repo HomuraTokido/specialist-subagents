@@ -24,7 +24,7 @@ import { FAKE_CODEX_BRAIN, FAKE_PI_CLI, REPO, sleep, startService, tempDir } fro
 export const MODE = process.env.PRD_SCENARIO_BACKEND === 'real' ? 'real' : 'fake';
 
 const FAKE_REFINER = path.join(REPO, 'tests', 'fakes', 'fake-refiner.mjs');
-const WEB_CALL = /web-search|tvly|hwiki/i;
+const WEB_CALL = /web[-_]search|tvly|hwiki/i;
 
 const rm = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 const oneLine = (text, max = 300) => String(text).replace(/\s+/g, ' ').trim().slice(0, max);
@@ -336,7 +336,7 @@ export async function openScenario({ prepare = null, env = {}, hskills = false, 
         if (typeof entry === 'string') {
           if (WEB_CALL.test(entry)) found.push(entry);
         } else {
-          for (const tool of entry.tools ?? []) if (WEB_CALL.test(String(tool.arg ?? ''))) found.push(tool);
+          for (const tool of entry.tools ?? []) if (tool.tool === 'web_search' || WEB_CALL.test(String(tool.arg ?? ''))) found.push(tool);
         }
       }
       return found;
