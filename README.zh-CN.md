@@ -184,7 +184,6 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 | `refineByAge` | 启用按时间触发的改进。对应 `SPECIALIST_SUBAGENTS_REFINE_BY_AGE`。 |
 | `compactContext` | 精简普通成员上下文。对应 `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`。 |
 | `windowsUserEnvironmentFallback` | 只在 Windows 默认安装的 Antigravity 使用 Gemini 且未继承密钥时，允许从当前 Windows 用户环境恢复。显式指定 CLI 路径或自定义服务地址时不读取。对应 `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`。配置里只写开关，不写密钥。 |
-| `codexSeatPrompt` | 可选的仓库相对路径，例如 `prompts/codex-seat.md`。文件取代默认的 Codex 岗位提示。使用 `prompts/` 内非空、无符号链接的 UTF-8 文本。省略时沿用内置提示。 |
 
 例如 `{"compactContext": true}` 仅启用上下文精简。格式错误、未知字段或非布尔开关会明确报错。维护时可调用 `archivePlan(db, { includeLegacy: true })` 识别已改为按领域寻址的历史目录座位。日常归档不会启用这一条件。
 

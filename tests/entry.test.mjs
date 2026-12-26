@@ -388,15 +388,19 @@ describe('daemon + MCP shell + one dispatch', () => {
     const work = calls.filter((call) => !call.closing);
     assert.equal(work.length, 2);
     assert.ok(work[1].args.includes('resume'), 'the second run resumes the Codex thread');
-    // The developer instruction that sets the user's global AGENTS.md aside rides on every run,
-    // fresh and resumed, as one TOML basic string.
-    for (const call of work) {
+    // Both a new worker and its resumed turn need the same boundary.
+    const instructions = work.map((call) => {
       const at = call.args.findIndex((arg) => typeof arg === 'string' && arg.startsWith('developer_instructions='));
       assert.ok(at > 0 && call.args[at - 1] === '-c', 'developer_instructions is passed with -c');
       const value = JSON.parse(call.args[at].slice('developer_instructions='.length));
       assert.match(value, /AGENTS\.md/);
+      assert.match(value, /AGENTS\.override\.md/);
+      assert.match(value, /宿主提示.*仅面向交互主会话/);
+      assert.match(value, /项目规则和实际授权/);
       assert.match(value, /以岗位合同为准/);
-    }
+      return value;
+    });
+    assert.equal(instructions[0], instructions[1]);
     assert.match(work[1].prompt, /还没读 docs\//, 'the last run unfinished list is put in front of the task');
     assert.match(work[1].prompt, /TASK-TWO/);
     assert.ok(shown.events.some((event) => event.kind === 'backlog' && /Prepended unfinished backlog from previous run/.test(event.body)));

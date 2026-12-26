@@ -9,7 +9,7 @@
 - Downstream editions can pin `PUBLIC_BASE` and run `npm run check:shared` to verify that every upstream path is preserved.
 - Configure preferred providers and tiers, provider limits, automatic refinement and skill inclusion per role in `preferences.json`. Settings and dispatch honor the same provider limits.
 - Product 1.1.0 uses observable user steps and verifiable outcomes. Web Researcher 1.4.3 checks original footage, offer terms and measurement conditions.
-- Optional `preferences.json` controls worker context, refinement, Windows user environment recovery and the Codex worker note.
+- Optional `preferences.json` controls worker context, refinement and Windows user environment recovery.
 - Choose the tier for a single run or select a model from the full catalog, with a separate custom entry.
 - Use native Codex search for web roles, optional time-based refinement, compact context and manual rollback.
 - Use host-specific completion notifications or background waits on Codex and Antigravity. On Windows use `-Install` to create a headless login shortcut or `-Remove` to disable it.
@@ -18,6 +18,7 @@
 
 ### Changed
 
+- New and resumed Codex workers use the same built-in note about the scope of interactive-session instructions.
 - The roster reuses split hints for unchanged session files. A new context limit or file update refreshes the hint.
 - `web_researcher` now lists the shell access already used for web tools. The tool allowlist is unchanged.
 

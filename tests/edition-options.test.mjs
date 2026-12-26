@@ -25,7 +25,6 @@ it('[R-1] only explicit policy may read the Windows user environment', async (t)
   const options = await load('options.mjs');
   const { agyEnv } = await load('agy-env.mjs');
   assert.deepEqual(options.readPreferences(), {});
-  assert.equal(options.codexSeatPrompt, undefined);
   const config = path.join(root, '.gemini', 'antigravity-cli');
   fs.mkdirSync(config, { recursive: true });
   fs.writeFileSync(path.join(config, 'settings.json'), '{"modelProvider":"gemini"}');
@@ -48,32 +47,20 @@ it('[R-1] only explicit policy may read the Windows user environment', async (t)
   assert.equal(agyEnv(cli, { ...fixture, env }), env);
 });
 
-it('[R-1] the checkout owns the prompt and invalid preferences fail explicitly', (t) => {
+it('[R-1] only supported checkout preferences are accepted', (t) => {
   const root = directory(t);
   const file = path.join(root, 'preferences.json');
   const set = (obj) => fs.writeFileSync(file, JSON.stringify(obj));
   assert.deepEqual(readPreferences(root), {});
-  const prompts = path.join(root, 'prompts');
-  fs.mkdirSync(prompts);
-  fs.writeFileSync(path.join(prompts, 'seat.md'), '\uFEFFTest prompt\n');
-  set({ codexSeatPrompt: 'prompts/seat.md', compactContext: true, refineByAge: false });
-  assert.deepEqual(readPreferences(root), {
-    codexSeatPrompt: 'Test prompt', compactContext: true, refineByAge: false,
-  });
+  const valid = { compactContext: true, refineByAge: false };
+  set(valid);
+  assert.deepEqual(readPreferences(root), valid);
   for (const value of [null, [], { compactContext: 'false' }, { unknown: true }]) {
     set(value);
     assert.throws(() => readPreferences(root), /preferences\.json/);
   }
   fs.writeFileSync(file, '{');
   assert.throws(() => readPreferences(root), /invalid JSON/);
-  const outside = directory(t);
-  fs.writeFileSync(path.join(outside, 'seat.md'), 'outside');
-  fs.symlinkSync(outside, path.join(prompts, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
-  for (const invalid of ['prompts/../preferences.json', 'prompts/absent', 'prompts/link/seat.md',
-    'prompts/', 'prompts/seat.md:stream', path.join(outside, 'seat.md')]) {
-    set({ codexSeatPrompt: invalid });
-    assert.throws(() => readPreferences(root), /codexSeatPrompt/);
-  }
 });
 
 it('[L-2] legacy directory seats require an explicit archive preview and pending work stays protected', (t) => {

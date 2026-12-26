@@ -184,7 +184,6 @@ An optional `preferences.json` at the repository root supplies process defaults.
 | `refineByAge` | Enables time-based refinement. Override with `SPECIALIST_SUBAGENTS_REFINE_BY_AGE`. |
 | `compactContext` | Reduces the ordinary worker context. Override with `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`. |
 | `windowsUserEnvironmentFallback` | If the default Windows Antigravity CLI uses Gemini and lacks the inherited key, allow it to resolve the key from the current Windows user's environment. Explicit CLI paths and custom endpoints disable this lookup. Override with `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`. Never put a key in this file. |
-| `codexSeatPrompt` | Optional relative path such as `prompts/codex-seat.md`. The file replaces the built-in worker note. Use a nonempty UTF-8 text file inside `prompts/` without symlinks. Omit the field to keep the built-in note. |
 
 For example, `{"compactContext": true}` enables only compact context. A malformed file, an unknown key or a non-boolean switch stops loading with an error. The maintenance API `archivePlan(db, { includeLegacy: true })` can additionally identify historical directory seats for roles now addressed by domain. Ordinary archival does not opt in.
 
