@@ -6,6 +6,7 @@
 
 ### Added
 
+- Configure preferred providers and tiers, provider limits, automatic refinement and skill inclusion per role in `preferences.json`. Settings and dispatch honor the same provider limits.
 - Product 1.1.0 uses observable user steps and verifiable outcomes. Web Researcher 1.4.3 checks original footage, offer terms and measurement conditions.
 - Optional `preferences.json` controls worker context, refinement, Windows user environment recovery and the Codex worker note.
 - Choose the tier for a single run or select a model from the full catalog, with a separate custom entry.

@@ -6,6 +6,7 @@ import { activeExperts, archivePlan } from './seat-retention.mjs';
 
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { loadRoles } from './role-config.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +18,6 @@ import { contextTokensFor, sessionPressure } from './session-pressure.mjs';
 import { callerLabel } from './role-contract.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ROLES_FILE = path.join(ROOT, 'roles.json');
 const DB_FILE = process.env.SPECIALIST_SUBAGENTS_DB
   ? path.resolve(process.env.SPECIALIST_SUBAGENTS_DB)
   : path.join(ROOT, '.data', 'ledger.sqlite3');
@@ -1142,7 +1142,7 @@ export function costReportText({ since = null } = {}, lang = language()) {
 // leaves the old id behind as a phantom: a card on the wall with no contract and nothing to run,
 // which is exactly what happened the first time this rename was tried.
 function syncRoles(database) {
-  const roles = JSON.parse(fs.readFileSync(ROLES_FILE, 'utf8'));
+  const roles = loadRoles(ROOT);
   const at = now();
   const stmt = database.prepare(
     `INSERT INTO roles (id, spec, updated_at) VALUES (?, ?, ?)

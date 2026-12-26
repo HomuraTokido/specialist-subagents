@@ -14,6 +14,7 @@ import { listModels } from './models.mjs';
 import { runPost, closeSeatNow, cancelRunNow, resolveSeatCwd } from './exec.mjs';
 import { pidAlive } from './proc.mjs';
 import { assertRoleSpecs } from './role-contract.mjs';
+import { loadRoles } from './role-config.mjs';
 import * as skillLoop from './skill-loop.mjs';
 import { sessionPressure } from './session-pressure.mjs';
 import { handoffTitles, missingHandoffNote, missingHandoffSections } from './handoff-doc.mjs';
@@ -22,15 +23,17 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_DIR = path.join(ROOT, '.data');
 const STATE_FILE = path.join(DATA_DIR, 'daemon.json');
 function roleSpecs() {
-  return JSON.parse(fs.readFileSync(path.join(ROOT, 'roles.json'), 'utf8'));
+  return loadRoles(ROOT);
 }
-function roleNames() {
-  return Object.keys(roleSpecs());
+function restrictedBackends(specs) {
+  return Object.fromEntries(Object.entries(specs)
+    .filter(([, spec]) => spec.backends?.length)
+    .map(([id, spec]) => [id, spec.backends]));
 }
-function presetsView(settings, lang = 'en') {
-  const specs = roleSpecs();
+function presetsView(specs, lang = 'en') {
+  const settings = loadSettings(ROOT, specs);
   const titles = Object.fromEntries(Object.entries(specs).map(([id, spec]) => [id, lang === 'zh' ? spec.title ?? id : id]));
-  return { settings, roles: Object.keys(specs), titles };
+  return { settings, roles: Object.keys(specs), titles, roleBackends: restrictedBackends(specs) };
 }
 const DEFAULT_PORT = 43130;
 // How many runtimes may be alive at once. Over the limit a submission is refused outright; the
@@ -159,9 +162,10 @@ function dispatchPlan(role, level) {
   const spec = store.roleSpec(role);
   const args = spec?.spawn?.args;
   if (args?.[0] !== 'src/cli-runner.mjs') return null;
-  return planFor(role, loadSettings(ROOT, roleNames()), readChoice(ROOT), {
+  const specs = roleSpecs();
+  return planFor(role, loadSettings(ROOT, specs), readChoice(ROOT), {
     network: args.includes('--network'),
-    backends: spec.backends ?? null,
+    backends: specs[role]?.backends ?? spec.backends ?? null,
     health: readBackendHealth(ROOT),
     level,
   });
@@ -698,12 +702,13 @@ export async function route(req, res) {
   }
   if (method === 'GET' && routePath === '/roles') {
     const roles = store.listRoles();
-    const settings = loadSettings(ROOT, roleNames());
+    const specs = roleSpecs();
+    const settings = loadSettings(ROOT, specs);
     const choice = readChoice(ROOT);
     const health = readBackendHealth(ROOT);
     return send(res, 200, roles.map((role) => {
       const network = Boolean(role.grant?.includes('web') || role.spawn?.args?.includes('--network'));
-      const plan = planFor(role.id, settings, choice, { network, backends: role.backends ?? null, health });
+      const plan = planFor(role.id, settings, choice, { network, backends: specs[role.id]?.backends ?? role.backends ?? null, health });
       const first = plan.chain[0] ?? null;
       return {
         ...role,
@@ -720,7 +725,7 @@ export async function route(req, res) {
     return send(res, 200, readChoice(ROOT));
   }
   if (method === 'GET' && routePath === '/backend/health') {
-    const settings = loadSettings(ROOT, roleNames());
+    const settings = loadSettings(ROOT, roleSpecs());
     const choice = readChoice(ROOT);
     const health = readBackendHealth(ROOT);
     return send(res, 200, { choice, health, summary: summarizeBackendHealth(settings, choice, health, Date.now(), lang) });
@@ -738,13 +743,25 @@ export async function route(req, res) {
     return;
   }
   if (method === 'GET' && routePath === '/presets') {
-    return send(res, 200, presetsView(loadSettings(ROOT, roleNames()), lang));
+    return send(res, 200, presetsView(roleSpecs(), lang));
   }
   if (method === 'POST' && routePath === '/presets') {
-    const checked = checkSettings(await readBody(req), roleNames(), lang);
+    const input = await readBody(req);
+    const specs = roleSpecs();
+    const checked = checkSettings(input, Object.keys(specs), lang);
     if (checked.error) return send(res, 400, { error: checked.error });
+    for (const [id, allowed] of Object.entries(restrictedBackends(specs))) {
+      const entry = checked.value.best[id];
+      if (entry && !allowed.includes(entry.kind)) {
+        return send(res, 400, { error: message(
+          `best.${id}.kind 只能是 ${allowed.join('、')} 之一，收到的是 ${entry.kind}。`,
+          `best.${id}.kind must be one of ${allowed.join(', ')} for this role. Got ${entry.kind}.`,
+          lang,
+        ) });
+      }
+    }
     saveSettings(ROOT, checked.value);
-    return send(res, 200, presetsView(checked.value, lang));
+    return send(res, 200, presetsView(specs, lang));
   }
   if (method === 'GET' && routePath === '/models') {
     return send(res, 200, await listModels({ fresh: url.searchParams.get('fresh') === '1', lang }));

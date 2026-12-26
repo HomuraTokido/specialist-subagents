@@ -2,8 +2,8 @@
 //
 //   the choice  (.data/backend-prefer.json, set by the wall's buttons): "best", or one backend
 //               first, with or without the lightning bolt (max = the heavy level);
-//   the settings (presets.json in the repository, overridden by .data/presets.json, which the
-//               settings page writes): each backend's model and reasoning effort at the standard
+//   the settings (presets.json, role preferences, then .data/presets.json from the settings
+//               page): each backend's model and reasoning effort at the standard
 //               and the heavy level, each role's own backend and level under "best", the roles
 //               that stay standard even when the bolt is on, and the order backends fall through.
 //
@@ -16,6 +16,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { geminiKeyAvailable } from './agy-env.mjs';
+import { KINDS, LEVELS, rolePreferences } from './options.mjs';
+import { loadRoles } from './role-config.mjs';
+
+export { KINDS, LEVELS };
 
 export function language(env = process.env) {
   return /^zh/i.test(env.SPECIALIST_SUBAGENTS_LANG ?? '') ? 'zh' : 'en';
@@ -27,9 +31,7 @@ export function message(zh, en, lang = language()) {
 
 // antigravity (2026-10-21) is Google's `agy`: Google AI Pro left Gemini CLI on 2026-06-18 and is served
 // only through it. It sits before deepseek, which ends every chain.
-export const KINDS = ['codex', 'grok', 'claude', 'antigravity', 'deepseek'];
 export const KIND_NAMES = { codex: 'Codex', grok: 'Grok', claude: 'Claude', antigravity: 'Antigravity', deepseek: 'DeepSeek' };
-export const LEVELS = ['standard', 'max'];
 export const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 // C-4 (2026-10-11): each model's context window, and when each backend compacts the session by default.
 // The default is the latest the backend allows (doc/impl/compaction.md), because a compaction throws the
@@ -187,13 +189,41 @@ export function withAllKinds(order) {
 }
 
 export function loadSettings(root, roles) {
-  const base = checkSettings(readJson(path.join(root, 'presets.json')), roles);
+  const names = Array.isArray(roles) ? roles : Object.keys(roles);
+  const base = checkSettings(readJson(path.join(root, 'presets.json')), names);
   if (base.error) throw new Error(message(`presets.json 有问题：${base.error}`, `Invalid presets.json: ${base.error}`));
+  // Name-only callers can also use a standalone presets file without roles.json.
+  const specs = Array.isArray(roles)
+    ? (fs.existsSync(path.join(root, 'roles.json')) ? loadRoles(root) : {})
+    : roles;
+  const preferences = rolePreferences(root);
+  for (const id of names) {
+    const pref = preferences[id];
+    const allowed = specs[id]?.backends ?? pref?.backends;
+    const current = base.value.best[id];
+    if (!current && !pref?.preferredBackend && !pref?.preferredLevel && !allowed?.length) continue;
+    const kind = pref?.preferredBackend ?? current?.kind ?? allowed?.[0] ?? base.value.order[0];
+    base.value.best[id] = {
+      kind: allowed?.length && !allowed.includes(kind) ? allowed[0] : kind,
+      level: pref?.preferredLevel ?? current?.level ?? 'standard',
+    };
+  }
   const saved = readJson(settingsFile(root));
   if (!saved) return base.value;
   if (saved.order) saved.order = withAllKinds(saved.order);
-  const merged = checkSettings({ ...base.value, ...saved, levels: { ...base.value.levels, ...(saved.levels ?? {}) } }, roles);
-  return merged.value ?? base.value;
+  const merged = checkSettings({ ...base.value, ...saved, levels: { ...base.value.levels, ...(saved.levels ?? {}) } }, names);
+  if (merged.error) return base.value;
+  // A valid saved backend can become unavailable to one role after its list narrows.
+  // Keep that role's saved tier and the other roles' choices.
+  for (const [id, entry] of Object.entries(merged.value.best)) {
+    const pref = preferences[id];
+    const allowed = specs[id]?.backends ?? pref?.backends;
+    if (allowed?.length && !allowed.includes(entry.kind)) {
+      entry.kind = allowed.includes(pref?.preferredBackend) ? pref.preferredBackend : allowed[0];
+    }
+  }
+  merged.value.best = { ...base.value.best, ...merged.value.best };
+  return merged.value;
 }
 
 export function saveSettings(root, settings) {

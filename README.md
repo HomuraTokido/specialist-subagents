@@ -167,7 +167,7 @@ Codex usage includes the change in thread totals for this run, including the clo
 
 The cost report shows how many runs in each group can be priced. It divides the cost of all priced runs by the number of accepted priced runs. Missing usage or prices leave verdicts intact and contribute to neither side of that calculation. Metered estimates use the recorded amount. API equivalents use the recorded estimate or [list prices](./src/pricing.mjs) for a known model ID. Check your provider's bill for actual charges.
 
-Existing `.data/presets.json` overrides take precedence over repository `presets.json`; check local overrides when an updated default appears unchanged.
+Best defaults start with `presets.json`. Role preferences in `preferences.json` override those defaults. Valid local choices in `.data/presets.json` take precedence for the corresponding roles.
 
 Failure **before work** can fall through to the next backend. Failure **after work** preserves the scene, lists changed files, and stops automatic retry. Exception: a `model_refusal*` safety-filter event allows one fresh session without history to take over, recorded as `takeover`.
 
@@ -185,6 +185,29 @@ An optional `preferences.json` at the repository root supplies process defaults.
 | `codexSeatPrompt` | Optional relative path such as `prompts/codex-seat.md`. The file replaces the built-in worker note. Use a nonempty UTF-8 text file inside `prompts/` without symlinks. Omit the field to keep the built-in note. |
 
 For example, `{"compactContext": true}` enables only compact context. A malformed file, an unknown key or a non-boolean switch stops loading with an error. The maintenance API `archivePlan(db, { includeLegacy: true })` can additionally identify historical directory seats for roles now addressed by domain. Ordinary archival does not opt in.
+
+### Per-role preferences
+
+Use registered role IDs under `roles` in `preferences.json`. For example, Explorer can keep using its current skill while opting out of automatic refinement.
+
+```json
+{
+  "roles": {
+    "explorer": {
+      "preferredBackend": "codex",
+      "preferredLevel": "standard",
+      "backends": ["codex", "claude", "deepseek"],
+      "skillLoop": false,
+      "useSkill": true
+    }
+  }
+}
+```
+
+- `preferredBackend` and `preferredLevel` set the best default provider and tier (`standard` or `max`). Saved local choices apply per role. Per-run tier overrides and health-based routing still apply.
+- `backends` is an ordered, nonempty list of unique providers. It cannot expand the registered role's allowed set. Put `deepseek` last if included because it ends fallback. Settings only offers allowed providers. A previously saved provider that is no longer allowed falls back to an allowed default without discarding the saved tier.
+- `skillLoop` controls automatic refinement. Independently, `useSkill` controls whether the standard runner includes the role skill before memory. Omitted fields inherit repository defaults.
+- Only these five fields are supported. Preferences cannot replace grants, contracts, commands or arbitrary launch arguments. Restart affected processes after editing preferences. Validate with `node src/role-contract.mjs` before startup.
 
 ## MCP tools by host and profile
 

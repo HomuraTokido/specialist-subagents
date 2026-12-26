@@ -9,36 +9,51 @@ import { startMcp } from './lib/mcp.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import { renderSettingsHtml } from '../src/settings-page.mjs';
+import { KINDS, loadSettings } from '../src/presets.mjs';
 
-// Exercise the page script with the model and effort selects and their adjacent text inputs.
+// Exercise the page script with the model, effort and per-role settings controls.
 async function openSettings(lang, fetch) {
   const elements = Object.fromEntries(['status', 'saved', 'save', 'reload', 'levels', 'best', 'order']
     .map((id) => [id, { querySelectorAll: () => [] }]));
   const decode = (s) => s.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
   let controls = [];
+  let bestControls = [];
+  function selects(markup) {
+    return [...markup.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>(?:<input\b([^>]*)>)?/g)]
+      .map(([, attrs, options, input]) => {
+        const attributes = Object.fromEntries([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)]
+          .map(([, key, value]) => [key, decode(value)]));
+        const entries = [...options.matchAll(/<option value="([^"]*)"( selected)?>([^<]*)<\/option>/g)];
+        return {
+          getAttribute: (name) => attributes[name],
+          value: decode((entries.find((entry) => entry[2]) ?? entries[0])[1]),
+          options: entries.map((entry) => decode(entry[1])),
+          labels: entries.map((entry) => decode(entry[3])),
+          nextElementSibling: input && {
+            hidden: /\bhidden\b/.test(input),
+            value: decode(input.match(/value="([^"]*)"/)[1]),
+          },
+        };
+      });
+  }
   Object.defineProperty(elements.levels, 'innerHTML', {
+    set(markup) { controls = selects(markup); },
+  });
+  Object.defineProperty(elements.best, 'innerHTML', {
     set(markup) {
-      controls = [...markup.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>(?:<input\b([^>]*)>)?/g)]
-        .map(([, attrs, options, input]) => {
-          const attributes = Object.fromEntries([...attrs.matchAll(/([\w-]+)="([^"]*)"/g)]
-            .map(([, key, value]) => [key, decode(value)]));
-          const entries = [...options.matchAll(/<option value="([^"]*)"( selected)?>([^<]*)<\/option>/g)];
-          return {
-            getAttribute: (name) => attributes[name],
-            value: decode((entries.find((entry) => entry[2]) ?? entries[0])[1]),
-            options: entries.map((entry) => decode(entry[1])),
-            labels: entries.map((entry) => decode(entry[3])),
-            nextElementSibling: input && {
-              hidden: /\bhidden\b/.test(input),
-              value: decode(input.match(/value="([^"]*)"/)[1]),
-            },
-          };
+      bestControls = selects(markup);
+      for (const [, role, checked] of markup.matchAll(/<input type="checkbox" data-role="([^"]+)" data-field="stay"( checked)?>/g)) {
+        bestControls.push({
+          getAttribute: (name) => ({ 'data-role': role, 'data-field': 'stay' })[name],
+          checked: Boolean(checked),
         });
+      }
     },
   });
   const document = {
     getElementById: (id) => elements[id],
     querySelectorAll(selector) {
+      if (selector === '#best [data-field]') return bestControls;
       if (selector === '#levels [data-field]') return controls;
       if (selector === '#levels select[data-field="model"]') return controls.filter((c) => c.getAttribute('data-field') === 'model');
       return [];
@@ -49,6 +64,8 @@ async function openSettings(lang, fetch) {
   const settle = () => new Promise((resolve) => setImmediate(resolve));
   await settle();
   return {
+    best: (role, name = 'kind') => bestControls.find((control) => control.getAttribute('data-field') === name
+      && control.getAttribute('data-role') === role),
     field: (kind, level, name = 'model') => controls.find((control) => control.getAttribute('data-field') === name
       && control.getAttribute('data-kind') === kind && control.getAttribute('data-level') === level),
     reload: async () => { elements.reload.onclick(); await settle(); },
@@ -146,6 +163,87 @@ for (const [lang, customLabel] of [['en', 'Custom model…'], ['zh', '自定义�
 }
 
 await describe('wall', { concurrency: false }, async () => {
+  it('merges saved choices per role and applies the same backend limits to presets, routes and the settings form', async () => {
+    const service = await startService({
+      prepare(root) {
+        fs.writeFileSync(path.join(root, 'preferences.json'), JSON.stringify({ roles: {
+          coder: { backends: ['grok', 'claude'], preferredBackend: 'claude', preferredLevel: 'max' },
+          tester: { backends: ['claude', 'grok'], preferredBackend: 'grok' },
+          explorer: { backends: ['claude', 'grok'], preferredLevel: 'max' },
+          product: { preferredLevel: 'max' },
+          web_researcher: { preferredBackend: 'claude' },
+        } }));
+        fs.mkdirSync(path.join(root, '.data'), { recursive: true });
+        fs.writeFileSync(path.join(root, '.data', 'presets.json'), JSON.stringify({ best: {
+          coder: { kind: 'grok', level: 'standard' },
+          tester: { kind: 'codex', level: 'max' },
+          leader: { kind: 'grok', level: 'max' },
+        } }));
+      },
+    });
+    try {
+      const file = path.join(service.root, '.data', 'presets.json');
+      const original = fs.readFileSync(file, 'utf8');
+      const { status, json: view } = await service.call('GET', '/presets?lang=en');
+      assert.equal(status, 200);
+      const { settings, roles, roleBackends } = view;
+      assert.deepEqual(roleBackends.coder, ['grok', 'claude']);
+      assert.deepEqual(roleBackends.leader, ['claude', 'codex', 'antigravity']);
+      assert.equal(roleBackends.product, undefined);
+      assert.deepEqual(settings.best.coder, { kind: 'grok', level: 'standard' });
+      assert.deepEqual(settings.best.tester, { kind: 'grok', level: 'max' });
+      assert.deepEqual(settings.best.leader, { kind: 'claude', level: 'max' });
+      assert.deepEqual(settings.best.explorer, { kind: 'claude', level: 'max' });
+      assert.deepEqual(settings.best.product, { kind: 'codex', level: 'max' });
+      assert.deepEqual(settings.best.web_researcher, { kind: 'claude', level: 'standard' });
+      assert.deepEqual(loadSettings(service.root, roles), settings, 'name-only callers see the same choices');
+      const routes = (await service.call('GET', '/roles')).json;
+      assert.deepEqual(routes.find((role) => role.id === 'tester').route.chain, ['grok', 'claude']);
+      assert.deepEqual(routes.find((role) => role.id === 'coder').route.chain, ['grok', 'claude']);
+
+      for (const [lang, id, kind] of [['en', 'coder', 'codex'], ['zh', 'leader', 'deepseek']]) {
+        const bad = structuredClone(settings);
+        bad.best[id].kind = kind;
+        const rejected = await service.call('POST', '/presets?lang=' + lang, bad);
+        assert.equal(rejected.status, 400);
+        assert.ok(rejected.json.error.includes('best.' + id + '.kind'));
+        assert.match(rejected.json.error, lang === 'zh' ? /只能是/ : /must be one of/);
+        assert.equal(fs.readFileSync(file, 'utf8'), original, 'reading and rejected writes leave the file alone');
+      }
+
+      const posted = await service.call('POST', '/presets', {
+        ...settings, best: { tester: { kind: 'claude', level: 'standard' } },
+      });
+      assert.equal(posted.status, 200);
+      assert.deepEqual(posted.json.roleBackends, roleBackends);
+      assert.deepEqual(posted.json.settings.best.coder, { kind: 'claude', level: 'max' });
+      assert.deepEqual(posted.json.settings.best.tester, { kind: 'claude', level: 'standard' });
+      assert.deepEqual(posted.json, (await service.call('GET', '/presets')).json);
+
+      const page = await openSettings('zh', async (url, options) => {
+        if (url.startsWith('/models')) throw new Error('offline');
+        const result = await service.call(options?.method ?? 'GET', url, options && JSON.parse(options.body));
+        return { ok: result.status === 200, status: result.status, json: async () => result.json };
+      });
+      assert.deepEqual(page.best('coder').options, roleBackends.coder);
+      assert.deepEqual(page.best('leader').options, roleBackends.leader);
+      assert.deepEqual(page.best('product').options, KINDS);
+      assert.equal(page.best('coder').value, 'claude');
+      assert.equal(page.best('coder', 'level').value, 'max');
+      page.best('coder').value = 'grok';
+      await page.save();
+      assert.deepEqual(page.best('coder').options, roleBackends.coder);
+      const after = (await service.call('GET', '/presets')).json.settings;
+      assert.deepEqual(after.best.coder, { kind: 'grok', level: 'max' });
+      assert.deepEqual(after.stay_standard, settings.stay_standard);
+      assert.deepEqual(after.levels, settings.levels);
+
+      fs.writeFileSync(file, JSON.stringify({ ...after, order: ['codex'] }));
+      assert.deepEqual((await service.call('GET', '/presets')).json.settings.best.coder,
+        { kind: 'claude', level: 'max' }, 'invalid saved settings fall back to the personalized defaults');
+    } finally { await service.stop(); }
+  });
+
   it('daemon language default follows the environment and explicit queries override it', async () => {
     const service = await startService({ env: { SPECIALIST_SUBAGENTS_LANG: 'zh' } });
     try {

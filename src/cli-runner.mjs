@@ -52,6 +52,7 @@
 
 import { excerpt } from './handoff-doc.mjs';
 import { execSync, spawn, spawnSync } from 'node:child_process';
+import { loadRoles } from './role-config.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1650,7 +1651,7 @@ async function main() {
     }
   }
 
-  const roles = JSON.parse(fs.readFileSync(path.join(ROOT, 'roles.json'), 'utf8'));
+  const roles = loadRoles(ROOT);
   const ctx = {
     cwd: process.cwd(),
     scratch: process.cwd() === path.join(ROOT, '.data', 'nowhere'),
@@ -1684,7 +1685,7 @@ async function main() {
 
   // The traces this role's contract makes normal (expected-traces.mjs); the startup gate checked them.
   ctx.expectedTraces = Array.isArray(roles[opts.role]?.expected_traces) ? roles[opts.role].expected_traces : [];
-  const settings = loadSettings(ROOT, Object.keys(roles));
+  const settings = loadSettings(ROOT, roles);
   // C-4: where each backend compacts, for this role: its own setting in roles.json, else the default.
   ctx.compact = Object.fromEntries(KINDS.map((kind) => [kind, compactFor(settings, roles[opts.role], kind)]));
   // Validate the one-run override even when the daemon already supplied the plan.

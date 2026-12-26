@@ -167,7 +167,7 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 成本报告按岗位和模型显示可计价单数与总单数。每采用一单的成本等于全部可计价任务的费用除以其中直接采用的单数。用量或价格未知的任务保留验收结论，费用和分母都不计入。按量估算使用记录中的金额。API 标价折算优先采用已有折算值，缺失时按具体型号查[价目表](./src/pricing.mjs)。实际扣费以账单为准。
 
-已有 `.data/presets.json` 本机覆盖优先于仓库 `presets.json`；更新默认值后请先确认旧覆盖是否仍在生效。
+岗位的最佳默认先读 `presets.json`，再应用 `preferences.json`，最后使用 `.data/presets.json` 中本机保存的有效选择。
 
 后端在**动手前**失败可顺延下一家；**动手后**失败则保留现场、列出已改文件并停止自动重试。唯一例外：`model_refusal*` 安全过滤事件允许一个不带历史的新会话接手一次，记为 `takeover`。
 
@@ -185,6 +185,29 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 | `codexSeatPrompt` | 可选的仓库相对路径，例如 `prompts/codex-seat.md`。文件取代默认的 Codex 岗位提示。使用 `prompts/` 内非空、无符号链接的 UTF-8 文本。省略时沿用内置提示。 |
 
 例如 `{"compactContext": true}` 仅启用上下文精简。格式错误、未知字段或非布尔开关会明确报错。维护时可调用 `archivePlan(db, { includeLegacy: true })` 识别已改为按领域寻址的历史目录座位。日常归档不会启用这一条件。
+
+### 单独调整岗位
+
+把 `roles` 放进根目录的 `preferences.json`。键名使用已注册的岗位 ID。以下示例让 Explorer 继续使用已有 skill，关闭该岗位自动生成改进候选的功能。
+
+```json
+{
+  "roles": {
+    "explorer": {
+      "preferredBackend": "codex",
+      "preferredLevel": "standard",
+      "backends": ["codex", "claude", "deepseek"],
+      "skillLoop": false,
+      "useSkill": true
+    }
+  }
+}
+```
+
+- `preferredBackend` 和 `preferredLevel` 分别设置最佳默认后端和档位。档位为 `standard` 或 `max`。本机保存值只覆盖对应岗位，单次指定档位和健康重排仍然有效。
+- `backends` 是有顺序的非空名单，不能重复、不能扩大岗位原有范围。`deepseek` 会结束回退链，使用时放在最后。设置页只提供允许的选项。旧选择已不在名单内时，该岗位回到可用的默认后端，保留有效档位。
+- `skillLoop` 控制是否参加自动改进。`useSkill` 单独控制标准执行器是否在记忆之前附带岗位 skill。未配置的字段继续使用仓库默认值。
+- 这五个字段是全部可调项。不能在这里覆盖授权、合同、命令或任意启动参数。改完偏好后重启相关进程。可用 `node src/role-contract.mjs` 在启动前检查。
 
 ## MCP 工具与宿主差异
 

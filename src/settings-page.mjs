@@ -126,6 +126,7 @@ export function renderSettingsHtml(lang = 'en') {
   var settings = null;
   var roles = [];
   var titles = {};
+  var roleBackends = {};
   var models = null;
 
   function esc(text) {
@@ -211,10 +212,12 @@ export function renderSettingsHtml(lang = 'en') {
     var html = '';
     for (var r = 0; r < roles.length; r++) {
       var role = roles[r];
-      var own = settings.best[role] || { kind: settings.order[0], level: 'standard' };
+      var allowed = roleBackends[role] || [];
+      var kinds = allowed.length ? allowed : KINDS;
+      var own = settings.best[role] || { kind: allowed[0] || settings.order[0], level: 'standard' };
       var kindOptions = '';
-      for (var k = 0; k < KINDS.length; k++) {
-        kindOptions += '<option value="' + KINDS[k] + '"' + (KINDS[k] === own.kind ? ' selected' : '') + '>' + NAMES[KINDS[k]] + '</option>';
+      for (var k = 0; k < kinds.length; k++) {
+        kindOptions += '<option value="' + kinds[k] + '"' + (kinds[k] === own.kind ? ' selected' : '') + '>' + NAMES[kinds[k]] + '</option>';
       }
       var stays = settings.stay_standard.indexOf(role) >= 0;
       html += '<tr><td class="name" title="' + esc(role) + '">' + esc(titles[role] || role) + '</td>'
@@ -291,12 +294,16 @@ export function renderSettingsHtml(lang = 'en') {
     if (settings) paintLevels(true);
   }
 
+  function applyPresets(view) {
+    settings = view.settings;
+    roles = view.roles || roles;
+    titles = view.titles || titles;
+    roleBackends = view.roleBackends || roleBackends;
+  }
+
   async function load() {
     try {
-      var got = await getJson('/presets');
-      settings = got.settings;
-      roles = got.roles;
-      titles = got.titles || {};
+      applyPresets(await getJson('/presets'));
       setStatus('status', '${copy("已读取", "Loaded")}');
     } catch (err) {
       setStatus('status', '${copy("读不到设置：", "Could not load settings: ")}' + err.message, true);
@@ -312,7 +319,7 @@ export function renderSettingsHtml(lang = 'en') {
       var res = await fetch('/presets?lang=' + LANG, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(next) });
       var body = await res.json();
       if (!res.ok) { setStatus('saved', '${copy("没保存：", "Could not save: ")}' + (body.error || res.status), true); return; }
-      settings = body.settings;
+      applyPresets(body);
       paintAll();
       setStatus('saved', '${copy("已保存，下一单起生效", "Saved; applies to the next run")}');
     } catch (err) {

@@ -5,6 +5,49 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const flags = ['refineByAge', 'compactContext', 'windowsUserEnvironmentFallback'];
 
+// Re-exported by presets.mjs so every reader accepts the same names.
+export const KINDS = ['codex', 'grok', 'claude', 'antigravity', 'deepseek'];
+export const LEVELS = ['standard', 'max'];
+
+function validateRoles(roles) {
+  if (!roles || typeof roles !== 'object' || Array.isArray(roles)) {
+    throw new Error('preferences.json: roles must be an object keyed by registered role');
+  }
+  for (const [id, overrides] of Object.entries(roles)) {
+    const at = 'preferences.json: roles.' + id;
+    if (!id || ['__proto__', 'constructor', 'prototype'].includes(id)
+        || !overrides || typeof overrides !== 'object' || Array.isArray(overrides)) {
+      throw new Error(at + ' must be a role preference object');
+    }
+    for (const [key, value] of Object.entries(overrides)) {
+      const field = at + '.' + key;
+      switch (key) {
+        case 'preferredBackend':
+          if (!KINDS.includes(value)) throw new Error(field + ' must name a known backend');
+          break;
+        case 'preferredLevel':
+          if (!LEVELS.includes(value)) throw new Error(field + ' must be standard or max');
+          break;
+        case 'backends':
+          if (!Array.isArray(value) || !value.length || new Set(value).size !== value.length
+              || value.some(kind => !KINDS.includes(kind))) {
+            throw new Error(field + ' must be a nonempty list of distinct known backends');
+          }
+          if (value.includes('deepseek') && value.at(-1) !== 'deepseek') {
+            throw new Error(field + ': deepseek ends a fallback chain and must be last');
+          }
+          break;
+        case 'skillLoop':
+        case 'useSkill':
+          if (typeof value !== 'boolean') throw new Error(field + ' must be true or false');
+          break;
+        default:
+          throw new Error(field + ' is not an allowed role preference');
+      }
+    }
+  }
+}
+
 function readPrompt(dir, relative) {
   const fail = () => new Error('preferences.json: codexSeatPrompt must name a non-empty text file under prompts/ in this checkout');
   if (typeof relative !== 'string') throw fail();
@@ -39,6 +82,10 @@ export function readPreferences(dir = root) {
     throw new Error('preferences.json must contain an object');
   }
   for (const [key, value] of Object.entries(values)) {
+    if (key === 'roles') {
+      validateRoles(value);
+      continue;
+    }
     if (key === 'codexSeatPrompt') continue;
     if (!flags.includes(key)) throw new Error('preferences.json: unknown option ' + key);
     if (typeof value !== 'boolean') throw new Error('preferences.json: ' + key + ' must be true or false');
@@ -53,6 +100,11 @@ export function readPreferences(dir = root) {
 // overrides are read on each call, including the environment passed to a child.
 const defaults = readPreferences();
 export const codexSeatPrompt = defaults.codexSeatPrompt;
+
+export function rolePreferences(dir = root) {
+  const values = path.resolve(dir) === path.resolve(root) ? defaults : readPreferences(dir);
+  return values.roles ?? {};
+}
 
 function enabled(env, name, fallback) {
   const value = env[name]?.trim().toLowerCase();
