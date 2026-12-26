@@ -2,12 +2,14 @@
 // One place, so "is this pid alive" has one answer everywhere and "kill this seat" always means the
 // whole tree, not just the runner script.
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import path from 'node:path';
+import { promisify } from 'node:util';
 
 // Does a process with this pid exist? EPERM means it exists but belongs to someone we may not
 // signal, which is still "alive". store.reconcileRunning used to read any error as "dead" while the
 // daemon's own check read EPERM as "alive", so the same pid got two verdicts (2026-09-30 review).
-// No start-time check: a recycled pid reads as alive, which is a known and accepted blind spot.
+// A recycled pid also reads as alive. Use runtimeIdentity to check the launch window.
 export function pidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
@@ -16,6 +18,60 @@ export function pidAlive(pid) {
   } catch (err) {
     return err.code === 'EPERM';
   }
+}
+
+const queryProcess = promisify(execFile);
+const queryOptions = { shell: false, windowsHide: true, timeout: 5000, maxBuffer: 1024, encoding: 'utf8' };
+const startTimeCommand = `& {
+  param([int]$targetId)
+  $ErrorActionPreference = 'Stop'
+  $p = [System.Diagnostics.Process]::GetProcessById($targetId)
+  try { [Console]::WriteLine(([System.DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()) }
+  finally { $p.Dispose() }
+}`;
+
+// LC_ALL=C, TZ=UTC0: "Wed Jun  4 11:22:33 2025". Round-trip to reject a
+// mismatched weekday, invalid fields or a date silently normalized by Date.
+function parseStartTime(text) {
+  const fields = /^([A-Z][a-z]{2}) ([A-Z][a-z]{2}) +([0-9]{1,2}) ([0-9]{2}:[0-9]{2}:[0-9]{2}) ([0-9]{4})$/.exec(text);
+  if (!fields) return null;
+  const [, weekday, month, day, time, year] = fields;
+  const utc = `${weekday}, ${day.padStart(2, '0')} ${month} ${year} ${time} GMT`;
+  const date = new Date(utc);
+  return date.toUTCString() === utc ? date.getTime() : null;
+}
+
+async function processStartTime(pid) {
+  if (process.platform === 'win32') {
+    const root = process.env.SystemRoot;
+    if (!root || !/^[A-Za-z]:[\\/]/.test(root)) return null;
+    const exe = path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const { stdout } = await queryProcess(exe, [
+      '-NoProfile', '-NonInteractive', '-Command', startTimeCommand, String(pid),
+    ], { ...queryOptions, env: { SystemRoot: root, WINDIR: root } });
+    const text = stdout.trim();
+    return /^[0-9]+$/.test(text) && Number.isSafeInteger(Number(text)) ? Number(text) : null;
+  }
+  const { stdout } = await queryProcess('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+    ...queryOptions, env: { LC_ALL: 'C', TZ: 'UTC0' },
+  });
+  return parseStartTime(stdout.trim());
+}
+
+// A pid may disappear during the query. If it still exists but its start time
+// cannot be established, callers cannot safely attribute it to the old runtime.
+export async function runtimeIdentity(pid, { earliest, latest } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return 'unknown';
+  if (!pidAlive(pid)) return 'gone';
+  if (!Number.isFinite(latest) || latest <= 0) return 'unknown';
+  if (earliest !== undefined && (!Number.isFinite(earliest) || earliest > latest)) return 'unknown';
+
+  const started = await processStartTime(pid).catch(() => null);
+  if (!pidAlive(pid)) return 'gone';
+  if (started === null || started <= 0) return 'unknown';
+  const outside = Math.max(0, started - latest, (earliest ?? started) - started);
+  // ps reports whole seconds. Windows returns milliseconds.
+  return outside === 0 || (process.platform !== 'win32' && outside < 1000) ? 'same' : 'gone';
 }
 
 // Kill a runtime and everything it started. A seat's runtime is a node runner that starts the real

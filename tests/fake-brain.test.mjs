@@ -469,7 +469,7 @@ describe('the service around a failing Codex', () => {
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 
-  it('a Codex run whose sandbox started no command counts as not started, though it exited 0', async () => {
+  it('[O-5] a Codex run whose sandbox started no command counts as not started, though it exited 0', async () => {
     const cwd = tempDir('ssa-work-');
     const before = readLines(piCalls).length;
     const shown = await dispatch('sandbox-unstarted', cwd);
@@ -478,6 +478,10 @@ describe('the service around a failing Codex', () => {
     assert.match(said, /sandbox startup failed; none of 2 commands executed/);
     assert.ok(said.includes('PI-ANSWER'), 'the next backend did the task');
     assert.ok(readLines(piCalls).length > before, 'the fallback ran');
+    const metered = shown.events.filter((e) => e.kind === 'fallback_usage');
+    assert.equal(metered.length, 1);
+    assert.match(metered[0].body, /input 800 tokens \(cache hit 200\), output 50 tokens.*openai-codex\//i);
+    assert.equal(shown.events.filter(e => e.kind === 'usage').length, 1, 'pi is accounted separately');
     fs.rmSync(cwd, { recursive: true, force: true });
   });
 });

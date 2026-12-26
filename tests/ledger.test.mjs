@@ -291,11 +291,12 @@ describe('the daemon over HTTP', () => {
     while (services.length) await services.pop().stop();
   });
 
-  it('refuses the event kinds the service writes itself, and takes a note', async () => {
+  it('[G-1] refuses the event kinds the service writes itself, and takes a note', async () => {
     const service = await startService();
     services.push(service);
     const { seat } = (await service.call('POST', '/seat/open', { role: 'coder' })).json;
-    for (const kind of ['task', 'usage', 'exit', 'verdict', 'runner']) {
+    for (const kind of ['task', 'usage', 'exit', 'verdict', 'runner', 'cancelled', 'timeout',
+      'interrupted', 'worker_start', 'fallback_usage', 'context_window', 'handoff', 'backlog', 'load', 'takeover']) {
       const res = await service.call('POST', '/seat/record', { seat, kind, body: 'forged' });
       assert.equal(res.status, 400, kind);
       assert.match(res.json.error, /task, usage, exit, verdict, runner.*note.*seat_verdict/);

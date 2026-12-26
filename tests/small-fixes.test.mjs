@@ -105,7 +105,13 @@ describe('OSS readiness boundaries', () => {
     delete lookup.SPECIALIST_NO_HOST_PATH;
     for (const [name, resolve] of [['grok', grokBinary], ['agy', agyBinary]]) {
       const file = path.join(dir, name + (process.platform === 'win32' ? '.exe' : ''));
-      fs.writeFileSync(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      if (name === 'grok' && process.platform === 'win32') {
+        fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'findstr.exe'), file, fs.constants.COPYFILE_EXCL);
+      } else if (name === 'grok') {
+        fs.writeFileSync(file, '#!/bin/sh\necho GROK_FIXTURE_OK\n', { mode: 0o755 });
+      } else {
+        fs.writeFileSync(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      }
       assert.equal(resolve(lookup, root), file);
       assert.equal(resolve({ ...lookup, SPECIALIST_NO_HOST_PATH: '1' }, root), null);
       assert.equal(resolve({ ...lookup, [`SPECIALIST_${name.toUpperCase()}_BIN`]: '' }, root), null);

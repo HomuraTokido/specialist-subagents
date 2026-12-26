@@ -100,6 +100,32 @@ await describe('cost', { concurrency: false }, async () => {
 const usage = (input, cached, output, cost, label) =>
   `本次用量：输入 ${input} token（另有缓存命中 ${cached}），输出 ${output} token${cost === null ? '' : `，约 $${cost}`}（${label}）`;
 
+it('[O-5] prices failed attempts separately but counts one task and one verdict', async () => {
+  const ctx = await loadStore();
+  try {
+    const { store } = ctx;
+    const seat = store.openSeat({ role: 'explorer' }).seat;
+    const push = (kind, body) => store.recordEvent({ seat, kind, body });
+    const { seq } = push('task', 'a failed start and a successful fallback');
+    push('fallback_usage', usage(800, 200, 50, null, 'openai-codex/gpt-6-astra'));
+    push('usage', usage(10, 2, 3, '0.5000', 'deepseek/other'));
+    push('exit', '0');
+    push('verdict', 'accepted');
+    const [run] = store.costRuns();
+    assert.equal(store.costRuns().length, 1);
+    assert.equal(run.verdict, 'accepted');
+    assert.deepEqual([run.input, run.cacheRead, run.output], [810, 202, 53]);
+    assert.equal(run.real, 0.5);
+    assert.equal(run.equivalent, 0.0107);
+    assert.match(store.runSummary({ seat, run: seq }).run.usage, /openai-codex.*\n.*deepseek/);
+    assert.match(store.costReportText({}, 'en'), /per accepted: \$0\.5107/);
+    push('task', 'unknown first delta');
+    push('fallback_usage', 'Codex usage change could not be verified. (openai-codex/gpt-6-astra)');
+    push('usage', usage(10, 2, 3, '10.0000', 'deepseek/other'));
+    assert.equal(store.costRuns().at(-1).usageUnknown, true);
+  } finally { ctx.cleanup(); }
+});
+
 it('excludes unpriced accepted runs while preserving reported amounts and known zeroes', async () => {
   const ctx = await loadStore();
   try {

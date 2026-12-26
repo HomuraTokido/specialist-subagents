@@ -60,6 +60,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agyReadProfile, codexMemberArgs, grokMemberEnv, piProjectContext } from './member-context.mjs';
 import { agyEnv } from './agy-env.mjs';
+import { grokBinary } from './grok-binary.mjs';
 import { closingPromptFor, handoffTurns, originalTask, splitClosing } from './closing.mjs';
 import { commandMissing, expectedRule, missingMark, soleCommand } from './expected-traces.mjs';
 import { equivalentCost } from './pricing.mjs';
@@ -763,11 +764,11 @@ async function runCodexBackend(backend, ctx) {
   // Every tool step was a command the sandbox never started: nothing was done, whatever the exit code,
   // so the task goes on to the next backend (CODEX_UNSTARTED).
   if (run.unstarted && run.unstarted === run.toolItems) {
-    return failure(message(`codex 没跑起来（沙箱起不来，${run.unstarted} 条命令一条都没执行：${String(run.sandboxError).slice(0, 80)}；Codex 桌面版开着时 CLI 0.162.1 会这样，升到 0.163.0 以上可修）`, `codex did not start (sandbox startup failed; none of ${run.unstarted} commands executed: ${String(run.sandboxError).slice(0, 80)}; CLI 0.162.1 can fail with the desktop app open; upgrade to 0.163.0 or later)`), { quota: after });
+    return failure(message(`codex 没跑起来（沙箱起不来，${run.unstarted} 条命令一条都没执行：${String(run.sandboxError).slice(0, 80)}；Codex 桌面版开着时 CLI 0.162.1 会这样，升到 0.163.0 以上可修）`, `codex did not start (sandbox startup failed; none of ${run.unstarted} commands executed: ${String(run.sandboxError).slice(0, 80)}; CLI 0.162.1 can fail with the desktop app open; upgrade to 0.163.0 or later)`), { quota: after, usage: mainUsage });
   }
   if (run.failed || !run.produced) {
     const reason = String(run.error ?? message('没有输出', 'No output')).slice(0, 120);
-    if (!run.toolItems) return failure(message(`codex 没跑起来（${reason}）`, `codex did not start (${reason})`), { quota: after });
+    if (!run.toolItems) return failure(message(`codex 没跑起来（${reason}）`, `codex did not start (${reason})`), { quota: after, usage: mainTotal ? mainUsage : [] });
     return failure(message(`codex 干到一半失败了（${reason}）`, `codex failed after starting work (${reason})`), {
       worked: true,
       progress: message(`它已经动过手：执行了 ${run.toolItems} 次命令或工具调用${run.produced ? '，也写出了部分回答' : ''}`, `Work already started: ${run.toolItems} command or tool calls${run.produced ? ', with a partial answer' : ''}`),
@@ -821,13 +822,6 @@ async function runCodexBackend(backend, ctx) {
 }
 
 // ---- Grok --------------------------------------------------------------------------------------
-
-function grokBinary() {
-  const pinned = process.env.SPECIALIST_GROK_BIN;
-  if (pinned && fs.existsSync(pinned)) return pinned;
-  const home = path.join(os.homedir(), '.grok', 'bin', process.platform === 'win32' ? 'grok.exe' : 'grok');
-  return fs.existsSync(home) ? home : null;
-}
 
 function grokSessionFile(sessionId) {
   let found = null;
@@ -1598,11 +1592,27 @@ async function takeOver({ opts, ctx, plan, roles, preamble, outcome, changes, sn
 
 // How the run's session was loaded (C-1), kept where the last-resort handler at the bottom can reach it.
 let loadMode = null;
+const fallbackUsage = [];
 
 // Report the index only. The parent already has the trusted plan. A daemon restart
 // may close the channel while the seat is still working, which must not stop it.
 function reportAttempt(plan, backend) {
-  if (process.connected) process.send({ type: 'backend_attempt', index: plan.chain.indexOf(backend) }, () => {});
+  const index = plan.chain.indexOf(backend);
+  if (process.connected) process.send({ type: 'backend_attempt', index }, () => {});
+  saveAttempt(index);
+}
+
+// A disconnected worker can still switch backends. Keep the last index
+// separately from its result, which may be written by the pi child process.
+function saveAttempt(index) {
+  const file = `${process.env.SPECIALIST_SEAT_RESULT}.attempt`;
+  const tmp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ index, previous: fallbackUsage }), 'utf8');
+    fs.renameSync(tmp, file);
+  } catch {
+    try { fs.unlinkSync(tmp); } catch { /* no temporary file */ }
+  }
 }
 
 async function main() {
@@ -1766,6 +1776,13 @@ async function main() {
       return;
     }
     if (outcome.failed) {
+      // Usage is cumulative within a Codex session. Carry its verified
+      // delta separately so it is never priced as the next provider.
+      if (backend.kind === 'codex' && outcome.usage.length) {
+        const index = plan.chain.indexOf(backend);
+        fallbackUsage.push({ index, tokens: sumUsage(outcome.usage) });
+        saveAttempt(index);
+      }
       failures.push(outcome.failed);
       reasons.push(outcome.failed);
       continue;

@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runtimeIdentity } from '../src/proc.mjs';
+
+test('[G-2][X-4] the test process matches its launch window or an upper bound alone', async () => {
+  const latest = Date.now();
+  // Node starts counting uptime after process creation. Leave ample startup margin.
+  const earliest = latest - process.uptime() * 1000 - 60_000;
+  assert.equal(await runtimeIdentity(process.pid, { earliest, latest }), 'same');
+  assert.equal(await runtimeIdentity(process.pid, { latest }), 'same');
+});
+
+test('[G-2][X-4] a live pid outside either end of the window is gone', async () => {
+  const now = Date.now();
+  const past = now - process.uptime() * 1000 - 60_000;
+  assert.equal(await runtimeIdentity(process.pid, { latest: past }), 'gone');
+  assert.equal(await runtimeIdentity(process.pid, { earliest: now + 60_000, latest: now + 120_000 }), 'gone');
+});
+
+test('[G-2][X-4] a nonexistent pid is gone', async () => {
+  assert.equal(await runtimeIdentity(2147483000, { latest: Date.now() }), 'gone');
+});
+
+test('[G-2][X-4] missing or invalid bounds cannot confirm a live pid', async () => {
+  assert.equal(await runtimeIdentity(process.pid), 'unknown');
+  assert.equal(await runtimeIdentity(process.pid, { latest: Infinity }), 'unknown');
+  assert.equal(await runtimeIdentity(process.pid, { earliest: 2, latest: 1 }), 'unknown');
+});

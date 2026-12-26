@@ -12,7 +12,7 @@ import { checkChoice, checkSettings, language, loadSettings, message, normalizeL
 import { timeRefineEnabled } from './options.mjs';
 import { listModels } from './models.mjs';
 import { runPost, closeSeatNow, cancelRunNow, resolveSeatCwd } from './exec.mjs';
-import { pidAlive } from './proc.mjs';
+import { pidAlive, runtimeIdentity } from './proc.mjs';
 import { assertRoleSpecs } from './role-contract.mjs';
 import { loadRoles } from './role-config.mjs';
 import * as skillLoop from './skill-loop.mjs';
@@ -520,20 +520,26 @@ async function withSeat(started) {
   );
 }
 
+const BODY_LIMIT = 1024 * 1024;
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > 1024 * 1024) {
-        reject(new Error('request body too large'));
-        req.destroy();
+      if (size > BODY_LIMIT) {
+        // Drain the remaining bytes without retaining them. Destroying the
+        // socket here would discard the HTTP 413 response.
+        if (size - chunk.length <= BODY_LIMIT) {
+          chunks.length = 0;
+          reject(Object.assign(new Error(`request body exceeds 1 MiB (${BODY_LIMIT} bytes)`), { status: 413 }));
+        }
         return;
       }
       chunks.push(chunk);
     });
     req.on('end', () => {
+      if (size > BODY_LIMIT) return;
       const text = Buffer.concat(chunks).toString('utf8').trim();
       if (!text) return resolve({});
       if (String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -692,6 +698,7 @@ export async function route(req, res) {
   // Leaving through a door rather than by signal: a hard kill writes nothing to the life log, and the
   // whole point of the log is that a disappearance can be read afterwards.
   if (method === 'POST' && routePath === '/shutdown') {
+    await readBody(req);
     send(res, 200, { ok: true, pid: process.pid, stopping: true });
     lifeLog('shutdown requested over HTTP');
     setImmediate(() => {
@@ -988,6 +995,7 @@ export async function route(req, res) {
     const input = await readBody(req);
     // The kinds the service writes and later parses are not for callers: a hand-written task, exit,
     // usage or verdict event fabricates a run or overwrites a real one in cost_report (2026-09-30 review).
+    if (typeof input.kind !== 'string' || !input.kind.trim()) throw new Error('seat_record: kind must be a nonempty string');
     if (store.RESERVED_EVENT_KINDS.includes(input.kind)) {
       throw new Error(message(
         `seat_record 不能写事件类型「${input.kind}」：${store.RESERVED_EVENT_KINDS.join('、')} 这几种由服务自己写入，成本报告、定时和座位墙会照着读，手写一条就会伪造运行或改掉真实记录。要记一条备注，用别的类型，比如 note；要记验收结论，用 seat_verdict。`,
@@ -1274,38 +1282,39 @@ export async function route(req, res) {
 // (exec.mjs runPost with `adopt`), counts it against the concurrency cap and does the normal
 // post-processing once the process is gone. On Windows the watchdog starts the daemon outside any job
 // object, so runtimes do survive a restart there (2026-09-30). A running seat whose runtime is gone
-// but which left a result file is adopted too, so its result is not lost; one with neither is
-// interrupted. Without this the surviving seat used to be reported dead once it finished.
+// but which left a result file is adopted too, unless a recorded stop makes that file a
+// checkpoint only. Startup also owns admissions stranded before the runtime was bound.
 function reconcileRunningSeats() {
-  const result = { adopted: 0, interrupted: 0 };
-  for (const seat of store.listSeats({ state: 'running' })) {
-    const finishedUnseen = fs.existsSync(path.join(DATA_DIR, 'run', seat.id, 'result.json'));
-    if (pidAlive(seat.pid) || finishedUnseen) {
+  const result = { adopted: 0, settled: 0 };
+  for (const seat of store.unsupervisedRuns({ startup: true })) {
+    // An open seat has not bound a worker. Its scratch directory may still
+    // contain a result from the previous task.
+    if (seat.state === 'running' && (pidAlive(seat.pid) || (!store.stoppedRunState(seat.id, seat.taskSeq)
+      && fs.existsSync(path.join(DATA_DIR, 'run', seat.id, 'result.json'))))) {
       adoptRun(seat);
       result.adopted += 1;
       continue;
     }
-    store.recordEvent({ seat: seat.id, kind: 'interrupted', body: `daemon startup: pid ${seat.pid ?? 'none'} is gone` });
-    store.setSeatState({ seat: seat.id, state: 'interrupted' });
-    result.interrupted += 1;
+    if (store.settleOrphan(seat, `daemon startup: pid ${seat.pid ?? 'none'} is gone`)) result.settled += 1;
   }
   return result;
 }
 
 function adoptRun(seat) {
   inFlight += 1;
-  const pending = runPost({ adopt: { seat: seat.id } });
-  track(pending);
-  // An adoption that cannot even start (role gone from roles.json, say) must not leave the seat
-  // 'running' with nobody watching it.
-  pending.catch((err) => {
-    try {
-      store.recordEvent({ seat: seat.id, kind: 'interrupted', body: `daemon startup: could not adopt the seat (pid ${seat.pid ?? 'none'}): ${err.message}` });
-      store.setSeatState({ seat: seat.id, state: 'interrupted' });
-    } catch {
-      // ledger trouble must not break startup
+  const pending = runPost({ adopt: { seat: seat.id } }).catch(async (err) => {
+    // A retired role cannot be adopted, but its old worker may still be
+    // writing. Keep its slot and directory reserved until it actually exits.
+    const reason = `daemon startup: could not adopt the seat (pid ${seat.pid ?? 'none'}): ${err.message}`;
+    lifeLog(reason);
+    const window = store.workerWindow(seat.id, seat.pid);
+    while (pidAlive(seat.pid) && await runtimeIdentity(seat.pid, window) !== 'gone') {
+      await new Promise(resolve => setTimeout(resolve, 1000));
     }
+    store.settleOrphan(seat, reason, { workerGone: true });
+    throw err;
   });
+  track(pending);
 }
 
 let exiting = false;
@@ -1374,9 +1383,9 @@ export function startDaemon({ port = Number(process.env.SPECIALIST_SUBAGENTS_POR
       // state off a daemon that has not yet told apart "runtime gone" from "runtime still here".
       try {
         const reconciled = reconcileRunningSeats();
-        if (reconciled.adopted || reconciled.interrupted) {
+        if (reconciled.adopted || reconciled.settled) {
           console.error(
-            `specialist-subagents daemon: restart check -> ${reconciled.adopted} seat(s) adopted, ${reconciled.interrupted} marked interrupted`
+            `specialist-subagents daemon: restart check -> ${reconciled.adopted} seat(s) adopted, ${reconciled.settled} settled from ledger`
           );
         }
       } catch (err) {

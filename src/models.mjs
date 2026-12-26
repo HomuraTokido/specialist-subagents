@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveRuntime } from './role-contract.mjs';
+import { grokBinary } from './grok-binary.mjs';
 import { language, message } from './presets.mjs';
 
 const CACHE_MS = 10 * 60 * 1000;
@@ -79,11 +80,7 @@ function pathBinary(name, env) {
   return result.stdout.split(/\r?\n/).map((s) => s.trim()).find((file) => file && fs.existsSync(file)) ?? null;
 }
 
-export function grokBinary(env = process.env, home = os.homedir()) {
-  if (Object.hasOwn(env, 'SPECIALIST_GROK_BIN')) return env.SPECIALIST_GROK_BIN && fs.existsSync(env.SPECIALIST_GROK_BIN) ? env.SPECIALIST_GROK_BIN : null;
-  const local = path.join(home, '.grok', 'bin', process.platform === 'win32' ? 'grok.exe' : 'grok');
-  return fs.existsSync(local) ? local : pathBinary(process.platform === 'win32' ? 'grok.exe' : 'grok', env);
-}
+export { grokBinary };
 
 export function agyBinary(env = process.env, home = os.homedir()) {
   if (Object.hasOwn(env, 'SPECIALIST_AGY_BIN')) return env.SPECIALIST_AGY_BIN && fs.existsSync(env.SPECIALIST_AGY_BIN) ? env.SPECIALIST_AGY_BIN : null;

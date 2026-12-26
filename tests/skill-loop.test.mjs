@@ -1297,6 +1297,21 @@ describe('what a run carries', () => {
     assert.match(lastSkillEvent(second), /^No skill attached for this run \(none\): handyman's spawn args in roles\.json have no \{skill\} placeholder/);
   });
 
+  it('[R-1] disabling skill input withdraws a previously attached skill once on resume', async () => {
+    const t = await start();
+    const work = workDir();
+    const first = await dispatch(t, 'handyman', 'TASK-WITH-SKILL', work);
+    // Recreate the persisted session from before useSkill was turned off.
+    t.write(db => db.prepare('UPDATE seats SET skill_hash = ? WHERE id = ?').run('old-skill', first.seat.id));
+    const second = await dispatch(t, 'handyman', 'TASK-NOW-DISABLED', work);
+    const resumed = codexWork(t).at(-1);
+    assert.ok(resumed.args.includes('resume'));
+    assert.match(resumed.prompt, /Disregard the earlier skill/);
+    assert.equal(second.seat.skill_hash, 'none');
+    await dispatch(t, 'handyman', 'TASK-STILL-DISABLED', work);
+    assert.doesNotMatch(codexWork(t).at(-1).prompt, /Disregard the earlier skill/);
+  });
+
   it('a role with no skill yet runs without one, and a continued session is handed the first one when it appears', async () => {
     const t = await start();
     const work = workDir();
