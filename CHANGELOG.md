@@ -24,6 +24,11 @@
 
 ### Fixed
 
+- Recovery reconciles incomplete runs and persisted cancellations, checks worker start times and resumes the actual hand-off model. Wait hints use the dispatched run ID.
+- Codex fallback usage retains its own price. Disabled skills are withdrawn on resume, and Codex effort restrictions also apply when saving settings.
+- Grok discovery now agrees across setup, model lists and dispatch. HTTP requests above 1 MiB return 413.
+- Test runs require an explicit `--real` for live scenarios. The downstream check verifies the index and imported history, including the baseline marker.
+- On Linux, run `bash tools/install-watchdog-linux.sh --install` to install the watchdog. Paths containing spaces work, and a failed unit check preserves the prior file.
 - Cost reports show pricing coverage and exclude unpriced runs from the cost per accepted run. Resolved Claude 5.5 and Gemini model IDs include supported reasoning variants.
 - The roster now suggests splitting an Antigravity seat after a completed `CHECKPOINT`, even when context usage drops below 50%.
 

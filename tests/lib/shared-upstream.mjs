@@ -13,35 +13,83 @@ function git(root, args) {
   const result = spawnSync('git', args, {
     cwd: root, env, shell: false, windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 16 * 1024 * 1024,
   });
-  if (args[0] === 'config' && result.status === 1) return '';
+  if (!result.error && result.status === 1 &&
+      (args[0] === 'config' || (args[0] === 'rev-parse' && args[1] === '--verify'))) return '';
   // Errors can contain a remote URL. Never include Git stderr or file contents.
   if (result.error || result.status !== 0) throw new Error('PUBLIC_BASE check failed during git ' + args[0]);
   return result.stdout;
 }
 
+function commitId(value) {
+  if (!/^[0-9a-f]{40}(?:\r?\n)?$/i.test(value)) throw new Error('PUBLIC_BASE must contain one full commit ID');
+  return value.trim().toLowerCase();
+}
+
+function importedHeads(root) {
+  const head = git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).trim();
+  const heads = head ? [head] : [];
+  // During merge --no-commit the other parents are still in this worktree's MERGE_HEAD.
+  const file = path.resolve(root, git(root, ['rev-parse', '--git-path', 'MERGE_HEAD']).trimEnd());
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat?.isFile()) {
+    for (const line of fs.readFileSync(file, 'utf8').trimEnd().split(/\r?\n/)) {
+      heads.push(commitId(line));
+    }
+  }
+  return heads;
+}
+
+function hasMarkerHistory(root, heads) {
+  // A merge can match an unmarked parent while another parent added and removed the pin.
+  return heads.length > 0 && git(root, ['rev-list', '--full-history', '-1', ...heads, '--', 'PUBLIC_BASE']) !== '';
+}
+
 function publicBase(root) {
   const file = path.join(root, 'PUBLIC_BASE');
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat && !fs.existsSync(path.join(root, '.git'))) return null;
+
+  const entry = git(root, ['ls-files', '--stage', '-z', '--', 'PUBLIC_BASE']);
+  // A first pin may still be untracked. Once committed, removing just the
+  // index entry must fail even when the file survives in the working tree.
+  if (!entry && hasMarkerHistory(root, importedHeads(root))) {
+    throw new Error('Missing PUBLIC_BASE in the index: restore the tracked upstream commit ID');
+  }
   if (!stat) {
-    // Distinguish a standalone checkout from removing an existing marker,
-    // including a deletion staged for the next commit.
-    if (fs.existsSync(path.join(root, '.git')) &&
-        (git(root, ['ls-files', '--', 'PUBLIC_BASE']) ||
-         git(root, ['log', '-1', '--format=%H', '--', 'PUBLIC_BASE']))) {
-      throw new Error('Missing PUBLIC_BASE: restore the tracked upstream commit ID');
-    }
+    if (entry) throw new Error('Missing PUBLIC_BASE: restore the tracked upstream commit ID');
     return null;
   }
   if (!stat.isFile()) throw new Error('PUBLIC_BASE must be a regular file');
-  const value = fs.readFileSync(file, 'utf8');
-  if (!/^[0-9a-f]{40}(?:\r?\n)?$/i.test(value)) throw new Error('PUBLIC_BASE must contain one full commit ID');
-  return value.trim().toLowerCase();
+  const base = commitId(fs.readFileSync(file, 'utf8'));
+  if (entry) {
+    const match = /^100(?:644|755) ([0-9a-f]{40}) 0\tPUBLIC_BASE\0$/.exec(entry);
+    if (!match) throw new Error('PUBLIC_BASE must be a regular, unconflicted file in the index');
+    if (commitId(git(root, ['cat-file', 'blob', match[1]])) !== base) {
+      throw new Error('PUBLIC_BASE must identify the same commit in the index and working tree');
+    }
+  }
+  return base;
+}
+
+function checkImportedBase(root, base) {
+  if (git(root, ['ls-tree', '-z', base, '--', 'PUBLIC_BASE'])) {
+    throw new Error('PUBLIC_BASE cannot point to a commit that already contains PUBLIC_BASE');
+  }
+  if (hasMarkerHistory(root, [base])) {
+    throw new Error('PUBLIC_BASE cannot point to a commit with PUBLIC_BASE in its history');
+  }
+  // Any remaining commit means the pin is outside the imported history.
+  const heads = importedHeads(root);
+  if (!heads.length || git(root, ['rev-list', '-1', base, '--not', ...heads, '--'])) {
+    throw new Error('PUBLIC_BASE must be part of the downstream history or the merge in progress');
+  }
 }
 
 function checkGit(root, label, base, issues, allowAdditions) {
   if (git(root, ['cat-file', '-t', base]).trim() !== 'commit') {
     throw new Error(label + ': PUBLIC_BASE must identify an available commit');
   }
+  if (allowAdditions) checkImportedBase(root, base);
   // Without rename detection a move always reports deletion of a protected
   // path. Check the index separately even if the worktree has been restored.
   for (const area of ['index', 'worktree']) {
@@ -59,7 +107,12 @@ function checkGit(root, label, base, issues, allowAdditions) {
 function localUpstream(root) {
   const url = git(root, ['config', '--local', '-z', '--get', 'remote.upstream.url']).replace(/\0$/, '');
   if (!path.isAbsolute(url) || /^[\\/]{2}/.test(url)) return;
-  if (fs.statSync(url, { throwIfNoEntry: false })?.isDirectory()) return url;
+  try {
+    if (fs.statSync(url).isDirectory()) return url;
+  } catch {
+    // Keep the configured URL out of filesystem diagnostics.
+  }
+  throw new Error('PUBLIC_BASE cannot inspect the configured local upstream');
 }
 
 // Avoid walking ignored files, extra downstream paths and the .git directory.
@@ -94,8 +147,13 @@ export function inspectSharedFiles(root) {
     for (const entry of git(root, ['ls-tree', '-r', '-z', base]).split('\0')) {
       if (!entry || entry.startsWith('160000 ')) continue; // Git compares submodule IDs.
       const name = entry.slice(entry.indexOf('\t') + 1);
-      const a = diskEntry(root, name);
-      const b = diskEntry(upstream, name);
+      let a, b;
+      try {
+        a = diskEntry(root, name);
+        b = diskEntry(upstream, name);
+      } catch {
+        throw new Error('PUBLIC_BASE cannot read checkout entry ' + JSON.stringify(name));
+      }
       if (!a || !b || a.type !== b.type || !a.bytes.equals(b.bytes)) {
         issues.push('checkout mismatch ' + JSON.stringify(name));
       }

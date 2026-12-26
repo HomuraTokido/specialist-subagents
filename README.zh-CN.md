@@ -185,6 +185,8 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 | `compactContext` | 精简普通成员上下文。对应 `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`。 |
 | `windowsUserEnvironmentFallback` | 只在 Windows 默认安装的 Antigravity 使用 Gemini 且未继承密钥时，允许从当前 Windows 用户环境恢复。显式指定 CLI 路径或自定义服务地址时不读取。对应 `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`。配置里只写开关，不写密钥。 |
 
+可用 `"language": "zh"` 或 `"language": "en"` 指定本副本的默认语言。环境变量 `SPECIALIST_SUBAGENTS_LANG` 优先。
+
 例如 `{"compactContext": true}` 仅启用上下文精简。格式错误、未知字段或非布尔开关会明确报错。维护时可调用 `archivePlan(db, { includeLegacy: true })` 识别已改为按领域寻址的历史目录座位。日常归档不会启用这一条件。
 
 ### 单独调整岗位
@@ -214,9 +216,9 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 需要保留上游完整实现时，在派生仓库新增 `PUBLIC_BASE`，单独一行记录已合入的上游 commit 完整 ID。没有启用该约定的独立仓库无需创建此文件。
 
-- `npm run check:shared` 检查基准中的全部受跟踪文件。`npm test` 和 CI 也会运行这项检查。没有基准的独立仓库会显示跳过。
+- `npm run check:shared` 检查基准中的全部受跟踪文件。`npm test` 和 CI 也会运行这项检查。独立仓库会显示未配置基准。
 - 允许在任何目录新增文件，已有路径不能修改、删除、改名、改变类型或执行位。工作区和 index 分别检查。配置了指向本地副本的 `upstream` 时还会比对上游工作区和实际文件。
-- 检查不会联网。派生仓库的本地 Git 历史必须包含基准。更新时先合入所需的上游 commit，解决与新增文件的同名冲突，将 `PUBLIC_BASE` 更新到对应上游版本，再检查并一起 commit。请勿把派生仓库自己的 commit 当作上游基准。
+- 检查不会联网。派生仓库的本地 Git 历史必须包含基准。更新时先合入所需的上游 commit，解决与新增文件的同名冲突，将 `PUBLIC_BASE` 更新到对应上游版本，用 `git add PUBLIC_BASE` 暂存后再检查。基准必须已合入或在本次合并中，且自身不含派生标记。离线检查无法验证来源，选取基准时还要核对上游身份。
 
 ## MCP 工具与宿主差异
 
@@ -265,7 +267,7 @@ MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调�
 
 Hwiki 自身的 CLI / MCP 工具只做本地 commit，不联网同步。但 `librarian` 默认 `sync_remote: true`。目标仓库显式设置 `git config --local claude.allowPush true`，即授权本编排服务在 `librarian` 整理前后执行 pull 与 `git push`。Hwiki 防泄密筛查保护的是检索索引（`document-index`），不拦截文件写入或本地 git commit。
 
-HTTP 控制面校验 `Host`，只接受 `127.0.0.1`、`localhost`、`[::1]`。非 GET / HEAD 请求携带 `Origin` 时，必须严格匹配本端口的 `http://127.0.0.1` 或 `http://localhost`；携带 `Sec-Fetch-Site` 时仅接受 `same-origin` / `none`。非空 JSON 请求体需使用 `Content-Type: application/json`；`POST /shutdown` 可用空 body。
+HTTP 控制面校验 `Host`，只接受 `127.0.0.1`、`localhost`、`[::1]`。非 GET / HEAD 请求携带 `Origin` 时，必须严格匹配本端口的 `http://127.0.0.1` 或 `http://localhost`；携带 `Sec-Fetch-Site` 时仅接受 `same-origin` / `none`。非空 JSON 请求体需使用 `Content-Type: application/json`；`POST /shutdown` 可用空 body。 请求体超过 1 MiB 时返回 HTTP 413。
 
 `Origin` / `Sec-Fetch-Site` 只拦截浏览器跨站请求。未设 `SPECIALIST_SUBAGENTS_TOKEN` 时，同机非浏览器进程不带这两个头即可访问 `/seat/start`、`/presets`、`/shutdown`，并利用当前用户 CLI 登录态派发带 shell 的岗位。多用户主机、共享服务器或存在不可信本地脚本的机器应设 token。
 
@@ -313,7 +315,7 @@ node bin/specialist-subagents.mjs <start|status|stop|seats [state]|pool|wait <se
 | 配置 | 含义 |
 | --- | --- |
 | `SPECIALIST_SUBAGENTS_PORT` | daemon 端口，默认 `43130`。 |
-| `SPECIALIST_SUBAGENTS_LANG` | 默认英文；以 `zh` 开头的值启用中文。网页 `?lang=en\|zh` 优先于 daemon 默认语言。 |
+| `SPECIALIST_SUBAGENTS_LANG` | 覆盖本副本的语言设置。以 `zh` 开头的值启用中文，缺省为英文。网页 `?lang=en\|zh` 优先于 daemon 默认语言。 |
 | `SPECIALIST_SUBAGENTS_TOKEN` | 可选 Bearer 认证；daemon 与客户端值相同。 |
 | `SPECIALIST_AGY_BIN` | `agy` 精确路径；未设时先查家目录默认路径再查 PATH，显式覆盖后不回退。 |
 | `SPECIALIST_SUBAGENTS_DB` | 台账路径，默认 `.data/ledger.sqlite3`。 |
@@ -328,7 +330,7 @@ daemon 寿命由 OS 管理，避免客户端 Job Object / cgroup 结束时连带
 
 - Windows：`pwsh -File tools/install-watchdog.ps1 -Install` 注册登录项 `specialist-subagents-watchdog.lnk`，每分钟检查 `/health`，不可达时拉起 daemon。
 - macOS：`bash tools/install-watchdog.sh` 注册 LaunchAgent。
-- Linux：`bash tools/install-watchdog-linux.sh` 注册 systemd 用户服务 `specialist-subagents-watchdog.service`；`--remove` 卸载。
+- Linux：`bash tools/install-watchdog-linux.sh --install` 注册 systemd 用户服务 `specialist-subagents-watchdog.service`；`--remove` 卸载。
 
 ## 测试、需求权威与 PRD 验收
 

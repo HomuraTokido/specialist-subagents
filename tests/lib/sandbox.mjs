@@ -85,21 +85,36 @@ export async function startService({ env = {}, prepare = null } = {}) {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  // Observe close from spawn: an earlier /shutdown can finish before stop() is called.
+  // exitCode/signalCode tell us when to stop signalling, but pipes can still be open after exit.
+  const closed = new Promise((resolve) => child.once('close', () => resolve(true)));
+  const running = () => child.exitCode === null && child.signalCode === null;
+  let childError;
+  child.on('error', (err) => { childError = err; });
+  async function waitForClose(ms) {
+    let timer;
+    try {
+      return await Promise.race([closed, new Promise((resolve) => { timer = setTimeout(resolve, ms, false); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   let log = '';
   child.stdout.on('data', (chunk) => { log += chunk; });
   child.stderr.on('data', (chunk) => { log += chunk; });
   const base = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 20000;
   for (;;) {
-    if (child.exitCode !== null) throw new Error(`daemon exited early (${child.exitCode}):\n${log}`);
+    if (childError) throw childError;
+    if (!running()) throw new Error(`daemon exited early (${child.exitCode ?? child.signalCode}):\n${log}`);
     try {
       const res = await fetch(`${base}/health`);
-      if (res.ok) break;
+      if (res.ok && (await res.json()).pid === child.pid) break;
     } catch {
       // not listening yet
     }
     if (Date.now() > deadline) {
-      child.kill();
+      if (running()) child.kill();
       throw new Error(`daemon did not come up:\n${log}`);
     }
     await sleep(100);
@@ -132,6 +147,40 @@ export async function startService({ env = {}, prepare = null } = {}) {
     return { status: res.status, text, json };
   };
 
+  let stopping;
+  async function stopDaemon() {
+    let shutdownError;
+    if (running()) {
+      const token = childEnv.SPECIALIST_SUBAGENTS_TOKEN?.trim();
+      try {
+        const res = await fetch(`${base}/shutdown`, {
+          method: 'POST',
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+          signal: AbortSignal.timeout(2000),
+          redirect: 'error',
+        });
+        await res.text();
+        if (!res.ok) shutdownError = new Error(`daemon shutdown returned HTTP ${res.status}`);
+      } catch (err) {
+        // A test can already have requested shutdown. Confirm close before accepting a lost connection.
+        shutdownError = err;
+      }
+    }
+    const graceful = await waitForClose(3000);
+    if (!graceful) {
+      if (running()) child.kill('SIGKILL');
+      if (!await waitForClose(5000)) {
+        throw new Error(`sandbox daemon ${child.pid} did not close`, { cause: childError ?? shutdownError });
+      }
+    }
+    // Allow delayed Windows handle release without blocking the event loop.
+    // The ledger may belong to the caller. Only remove this sandbox's own temporary directory.
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (childError) throw childError;
+    const alreadyClosing = graceful && ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET'].includes(shutdownError?.cause?.code);
+    if (shutdownError && !alreadyClosing) throw shutdownError;
+  }
+
   return {
     root, port, base, env: childEnv, call, log: () => log,
     async waitSeat(id, states = ['done', 'failed', 'interrupted'], timeoutMs = 30000) {
@@ -143,18 +192,8 @@ export async function startService({ env = {}, prepare = null } = {}) {
         await sleep(150);
       }
     },
-    async stop() {
-      if (child.exitCode === null) {
-        await fetch(`${base}/shutdown`, { method: 'POST' }).catch(() => {});
-        await new Promise((resolve) => {
-          const timer = setTimeout(() => { child.kill(); resolve(); }, 3000);
-          child.once('exit', () => { clearTimeout(timer); resolve(); });
-        });
-      }
-      // Windows frees a killed process tree's handles on the directory a moment after taskkill returns;
-      // the timeout test in lifecycle.test.mjs hit EBUSY on .data/nowhere twice in CI (2026-10-11) with
-      // five retries (about 3 s). Ten retries with the linear back-off wait up to about 11 s.
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    stop() {
+      return stopping ??= stopDaemon();
     },
   };
 }

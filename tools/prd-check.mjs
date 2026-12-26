@@ -74,6 +74,8 @@ const cleanTitle = (title) => title.trim().replace(/[。.]$/, '');
 // Requirement files use four workers, matching CI: each may start its own daemon and fake backend.
 function runSuite(pattern, backend, timeoutMs, { serial = false } = {}) {
   const args = ['--test', `--test-concurrency=${serial ? 1 : 4}`, `--test-reporter=${REPORTER_URL}`, '--test-reporter-destination=stdout', pattern];
+  // Only the explicit --real scenario run passes this Node argument on to its test workers.
+  if (backend === 'real') args.unshift('--conditions=prd-real-scenarios');
   // Under `node --test` this process carries NODE_TEST_CONTEXT, which would make the nested run a silent child.
   const env = { ...process.env, PRD_SCENARIO_BACKEND: backend };
   delete env.NODE_TEST_CONTEXT;
@@ -91,15 +93,22 @@ function runSuite(pattern, backend, timeoutMs, { serial = false } = {}) {
     try { obj = JSON.parse(raw); } catch { continue; }
     if (obj && (obj.type === 'pass' || obj.type === 'fail')) results.push(obj);
   }
-  const timedOut = run.error?.code === 'ETIMEDOUT';
-  const note = timedOut
-    ? message(`超时（${Math.round(timeoutMs / 60000)} 分钟）`, `Timed out (${Math.round(timeoutMs / 60000)} minutes)`)
-    : run.error
-      ? message(`起不来：${run.error.message}`, `Could not start: ${run.error.message}`)
-      : results.length === 0 && run.status !== 0
-        ? message(`没有跑出结果：${String(run.stderr ?? '').trim().split('\n').slice(-2).join(' ').slice(0, 200)}`, `No results: ${String(run.stderr ?? '').trim().split('\n').slice(-2).join(' ').slice(0, 200)}`)
-        : null;
-  return { results, note, timedOut };
+  let note = null;
+  if (run.error?.code === 'ETIMEDOUT') {
+    const minutes = Math.round(timeoutMs / 60000);
+    note = message(`超时（${minutes} 分钟）`, `Timed out (${minutes} minutes)`);
+  } else if (run.error) {
+    note = message(`子进程出错：${run.error.message}`, `Test process error: ${run.error.message}`);
+  } else if (run.signal) {
+    note = message(`子进程被信号 ${run.signal} 终止`, `Test process terminated by ${run.signal}`);
+  } else if (run.status !== 0) {
+    note = message(`子进程退出码 ${run.status}`, `Test process exit code ${run.status}`);
+    if (!results.length) {
+      const tail = String(run.stderr ?? '').trim().split('\n').slice(-2).join(' ').slice(0, 200);
+      note += message(`，没有跑出结果：${tail}`, `; no results: ${tail}`);
+    }
+  }
+  return { results, note };
 }
 
 const tagsOf = (name) => [...String(name).matchAll(/\[([A-Z]-\d+)\]/g)].map((m) => m[1]);
@@ -288,7 +297,7 @@ export async function main(argv) {
   // With --real the scenarios are the only thing that runs on the real model; requirement tests stay on the fake.
   const testRun = runSuite(opts.tests, 'fake', TESTS_TIMEOUT_MS);
 
-  const scenarioList = scenarioStatuses(scenarios, scenarioRun.results, scenarioRun.timedOut ? scenarioRun.note : null);
+  const scenarioList = scenarioStatuses(scenarios, scenarioRun.results, scenarioRun.note);
   const requirementList = requirementStatuses(requirements, testRun.results, scenarioList);
 
   const archiveDir = resolve(opts.archive);
@@ -298,12 +307,17 @@ export async function main(argv) {
   const c6 = await readC6(ledgerPath, opts.n);
 
   const runNotes = [];
-  if (scenarioRun.timedOut) runNotes.push(message(`场景那一轮：${scenarioRun.note}`, `Scenario run: ${scenarioRun.note}`));
-  if (testRun.note) runNotes.push(message(`需求测试那一轮：${testRun.note}`, `Requirement test run: ${testRun.note}`));
-  // A test file that fails to load is reported as a failed result named after the file, with no tag at all.
-  for (const r of testRun.results) {
-    if (r.type === 'fail' && r.nesting === 0 && tagsOf(r.name).length === 0 && r.file && path.resolve(r.name) === path.resolve(r.file)) {
-      runNotes.push(message(`测试文件整个没跑起来：${r.name}：${r.error ?? ''}`, `Test file could not run: ${r.name}: ${r.error ?? ''}`));
+  // A hook or file can fail after every tagged test passed. Keep such failures at suite level.
+  for (const [run, prefix, items] of [
+    [scenarioRun, message('场景那一轮：', 'Scenario run: '), scenarios],
+    [testRun, message('需求测试那一轮：', 'Requirement test run: '), requirements],
+  ]) {
+    if (run.note) runNotes.push(prefix + run.note);
+    const ids = new Set(items.map((item) => item.id));
+    for (const r of run.results) {
+      if (r.type === 'fail' && !tagsOf(r.name).some((id) => ids.has(id))) {
+        runNotes.push(`${prefix}${r.name} (${r.file ?? '?'}): ${failureText(r)}`);
+      }
     }
   }
 
@@ -316,7 +330,7 @@ export async function main(argv) {
     unimplemented: count('未实现'),
     total: requirementList.length,
   };
-  const ok = summary.scenarioPassed === summary.scenarioTotal && summary.implemented === summary.total;
+  const ok = runNotes.length === 0 && summary.scenarioPassed === summary.scenarioTotal && summary.implemented === summary.total;
   const report = { ok, real: opts.real, scenarios: scenarioList, requirements: requirementList, summary, runNotes, c6, realArchive: readLatestArchive(archiveDir) };
 
   process.stdout.write(`${opts.json ? JSON.stringify(report, null, 2) : render(report)}\n`);

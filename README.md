@@ -185,6 +185,8 @@ An optional `preferences.json` at the repository root supplies process defaults.
 | `compactContext` | Reduces the ordinary worker context. Override with `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT`. |
 | `windowsUserEnvironmentFallback` | If the default Windows Antigravity CLI uses Gemini and lacks the inherited key, allow it to resolve the key from the current Windows user's environment. Explicit CLI paths and custom endpoints disable this lookup. Override with `SPECIALIST_SUBAGENTS_WINDOWS_USER_ENVIRONMENT_FALLBACK`. Never put a key in this file. |
 
+Set `"language": "zh"` or `"language": "en"` to choose a default for this checkout. `SPECIALIST_SUBAGENTS_LANG` takes precedence.
+
 For example, `{"compactContext": true}` enables only compact context. A malformed file, an unknown key or a non-boolean switch stops loading with an error. The maintenance API `archivePlan(db, { includeLegacy: true })` can additionally identify historical directory seats for roles now addressed by domain. Ordinary archival does not opt in.
 
 ### Per-role preferences
@@ -214,9 +216,9 @@ Use registered role IDs under `roles` in `preferences.json`. For example, Explor
 
 To inherit every upstream file unchanged, add `PUBLIC_BASE` to the downstream repository. Put the full ID of the imported upstream commit on one line. Standalone projects can omit the file.
 
-- Run `npm run check:shared` to check all paths tracked by the baseline. The same check runs with `npm test` and in CI. Standalone checkouts without a baseline report a skip.
+- Run `npm run check:shared` to check all paths tracked by the baseline. The same check runs with `npm test` and in CI. Standalone checkouts report that no baseline is configured.
 - New files are welcome in any directory. Existing files must keep their paths, contents, types and executable bits. The check examines both the index and the worktree. A local `upstream` checkout also enables a live comparison of upstream state and file bytes.
-- The check runs offline. Keep the baseline commit available locally. To update, merge the new upstream revision, resolve any collisions with local additions, point `PUBLIC_BASE` at that upstream revision, then check and commit them together. Never substitute a downstream commit for the upstream baseline.
+- The check runs offline. Keep the baseline commit available locally. To update, merge the new upstream revision, resolve any collisions with local additions, point `PUBLIC_BASE` at that upstream revision and stage it with `git add PUBLIC_BASE` before running the check. The pin must be reachable from the imported history and its tree must not contain a downstream marker. Verify the upstream identity when choosing the revision. An offline check cannot authenticate its publisher.
 
 ## MCP tools by host and profile
 
@@ -265,7 +267,7 @@ After a `commit_after_run` role finishes, the service stages and locally commits
 
 Hwiki's own CLI / MCP tools only make local commits, without network synchronization. However, `librarian` defaults to `sync_remote: true`. Explicitly setting `git config --local claude.allowPush true` in the target repository authorizes this service to pull and `git push` before/after librarian work. Hwiki leak screening protects the retrieval index (`document-index`), not file writes or local git commits.
 
-The HTTP control plane validates `Host` against `127.0.0.1`, `localhost`, and `[::1]`. On non-GET/HEAD requests, `Origin`, when present, must exactly match this port's `http://127.0.0.1` or `http://localhost`; `Sec-Fetch-Site` must be `same-origin` / `none` when present. Nonempty JSON bodies require `Content-Type: application/json`; `POST /shutdown` accepts an empty body.
+The HTTP control plane validates `Host` against `127.0.0.1`, `localhost`, and `[::1]`. On non-GET/HEAD requests, `Origin`, when present, must exactly match this port's `http://127.0.0.1` or `http://localhost`; `Sec-Fetch-Site` must be `same-origin` / `none` when present. Nonempty JSON bodies require `Content-Type: application/json`; `POST /shutdown` accepts an empty body. Requests larger than 1 MiB return HTTP 413.
 
 `Origin` / `Sec-Fetch-Site` checks stop browser cross-site requests. Without `SPECIALIST_SUBAGENTS_TOKEN`, any local non-browser process omitting these headers can call `/seat/start`, `/presets`, and `/shutdown`, including dispatching shell-capable roles using the current user's CLI login. Set the token on multi-user machines, shared servers, or machines with untrusted local scripts.
 
@@ -313,7 +315,7 @@ When an expert writes a hand-off, the service supplies its expertise, unfinished
 | Setting | Meaning |
 | --- | --- |
 | `SPECIALIST_SUBAGENTS_PORT` | Daemon port, default `43130`. |
-| `SPECIALIST_SUBAGENTS_LANG` | English by default; values starting with `zh` enable Chinese. Browser `?lang=en\|zh` overrides the daemon default. |
+| `SPECIALIST_SUBAGENTS_LANG` | Overrides the checkout language. Values starting with `zh` enable Chinese. The default is English. Browser `?lang=en\|zh` overrides the daemon default. |
 | `SPECIALIST_SUBAGENTS_TOKEN` | Optional Bearer authentication; same value on daemon/clients. |
 | `SPECIALIST_AGY_BIN` | Exact `agy` override; without override, home default then PATH. Explicit overrides never fall back. |
 | `SPECIALIST_SUBAGENTS_DB` | Ledger path, default `.data/ledger.sqlite3`. |
@@ -328,7 +330,7 @@ The OS owns daemon lifetime, preventing client Job Object / cgroup shutdown from
 
 - Windows: `pwsh -File tools/install-watchdog.ps1 -Install` registers login entry `specialist-subagents-watchdog.lnk` (use `-Remove` instead of `-Install` to disable it), checks `/health` every minute, and starts an unreachable daemon.
 - macOS: `bash tools/install-watchdog.sh` registers a LaunchAgent.
-- Linux: `bash tools/install-watchdog-linux.sh` registers systemd user service `specialist-subagents-watchdog.service`; `--remove` uninstalls it.
+- Linux: `bash tools/install-watchdog-linux.sh --install` registers systemd user service `specialist-subagents-watchdog.service`; `--remove` uninstalls it.
 
 ## Tests, Spec Authority, and PRD Acceptance
 
