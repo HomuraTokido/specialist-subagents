@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import * as store from './store.mjs';
 import { callerLabel, resolveRuntime, timeoutMinutes } from './role-contract.mjs';
 import { expectedRule } from './expected-traces.mjs';
-import { killTree, pidAlive, runtimeIdentity } from './proc.mjs';
+import { killTree, pidAlive, runtimeIdentity, workerStart } from './proc.mjs';
 import { contractChanged, contractEventText, contractNoticeText, runContract } from './run-contract.mjs';
 import { KINDS, message } from './presets.mjs';
 import { runSkill, skillEventText, skillNoticeText, skillSegmentText } from './skill-loop.mjs';
@@ -2053,7 +2053,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
 
         child.once('spawn', () => {
           try {
-            const body = JSON.stringify({ pid: child.pid, earliest: run.spawnedAfter, latest: Date.now() });
+            const body = JSON.stringify(workerStart(child.pid, run.spawnedAfter));
             store.inTransaction(() => {
               store.bindSeat({ seat, handle: 'pid', pid: child.pid });
               store.recordEvent({ seat, kind: 'worker_start', body });

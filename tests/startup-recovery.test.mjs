@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { FAKE_CODEX_BRAIN, sleep, startService } from './lib/sandbox.mjs';
 import { loadStore } from './lib/store.mjs';
+import { workerStart } from '../src/proc.mjs';
 
 // Plant the exact state at each crash boundary. Only the temp ledger survives a
 // restart. No runtime is launched and no sleep races a process or a Git await.
@@ -255,13 +256,16 @@ test('[G-2] a retired role keeps its live worker slot until the worker has exite
   t.after(() => { if (!worker.stdin.destroyed) worker.stdin.end(); });
   store.bindSeat({ seat: target.seat, handle: 'pid', pid: worker.pid });
   store.recordEvent({ seat: target.seat, kind: 'worker_start',
-    body: JSON.stringify({ pid: worker.pid, earliest, latest: Date.now() }) });
+    body: JSON.stringify(workerStart(worker.pid, earliest)) });
   const db = new DatabaseSync(file);
   try {
     db.prepare("UPDATE seats SET role = 'retired-role' WHERE id = ?").run(target.seat);
   } finally { db.close(); }
   const service = await startService({ env: { SPECIALIST_SUBAGENTS_DB: file, SPECIALIST_SUBAGENTS_MAX_CONCURRENCY: '1' } });
   try {
+    // Wait beyond initial adoption. An immediate /pool could still report
+    // a busy seat before an incorrect identity probe released it.
+    await sleep(1200);
     const pool = await service.call('GET', '/pool');
     assert.equal(pool.json.running, 1);
     assert.equal(store.seatById(target.seat).state, 'running');

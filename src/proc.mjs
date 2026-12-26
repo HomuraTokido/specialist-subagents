@@ -4,6 +4,8 @@
 
 import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
 // Does a process with this pid exist? EPERM means it exists but belongs to someone we may not
@@ -18,6 +20,30 @@ export function pidAlive(pid) {
   } catch (err) {
     return err.code === 'EPERM';
   }
+}
+
+// Linux ps lstart combines a whole-second boot time and whole elapsed
+// seconds. Comparing it with a millisecond spawn window can reject a living
+// worker. Compare the kernel start tick on the same boot instead. Keep the
+// machine's raw boot ID out of seat events.
+function linuxBirth(pid) {
+  if (process.platform !== 'linux' || !Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // comm (field 2) can contain spaces and parentheses. Fields after
+    // its closing parenthesis start at field 3, so field 22 is index 19.
+    const end = stat.lastIndexOf(')');
+    const ticks = stat.slice(end + 1).trim().split(/\s+/)[19];
+    if (!boot || end < 0 || !/^\d+$/.test(ticks)) return null;
+    return createHash('sha256').update(`${boot}:${pid}:${ticks}`).digest('hex');
+  } catch { return null; }
+}
+
+export function workerStart(pid, earliest) {
+  const latest = Date.now();
+  const birth = linuxBirth(pid);
+  return { pid, earliest, latest, ...(birth ? { birth } : {}) };
 }
 
 const queryProcess = promisify(execFile);
@@ -60,9 +86,16 @@ async function processStartTime(pid) {
 
 // A pid may disappear during the query. If it still exists but its start time
 // cannot be established, callers cannot safely attribute it to the old runtime.
-export async function runtimeIdentity(pid, { earliest, latest } = {}) {
+export async function runtimeIdentity(pid, { earliest, latest, birth } = {}) {
   if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return 'unknown';
   if (!pidAlive(pid)) return 'gone';
+  if (birth !== undefined) {
+    if (typeof birth !== 'string' || !/^[0-9a-f]{64}$/.test(birth)) return 'unknown';
+    const observed = linuxBirth(pid);
+    if (!pidAlive(pid)) return 'gone';
+    if (!observed) return 'unknown';
+    return observed === birth ? 'same' : 'gone';
+  }
   if (!Number.isFinite(latest) || latest <= 0) return 'unknown';
   if (earliest !== undefined && (!Number.isFinite(earliest) || earliest > latest)) return 'unknown';
 
@@ -70,6 +103,10 @@ export async function runtimeIdentity(pid, { earliest, latest } = {}) {
   if (!pidAlive(pid)) return 'gone';
   if (started === null || started <= 0) return 'unknown';
   const outside = Math.max(0, started - latest, (earliest ?? started) - started);
+  // Legacy Linux rows lack a kernel token. Two independently truncated
+  // seconds can overlap the recorded window. Keep the slot, but never
+  // signal a process based on an ambiguous match.
+  if (process.platform === 'linux' && started < earliest && outside >= 1000 && outside < 2000) return 'unknown';
   // ps reports whole seconds. Windows returns milliseconds.
   return outside === 0 || (process.platform !== 'win32' && outside < 1000) ? 'same' : 'gone';
 }
