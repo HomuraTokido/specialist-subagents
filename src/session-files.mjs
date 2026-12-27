@@ -90,12 +90,19 @@ function regularFile(file) {
   catch { return null; }
 }
 
-function resolve(file, allowStream) {
+// Look up the physical path without inflating the archive. This is only for
+// selecting a reader and checking a cached file stamp, not for resuming a run.
+export function sessionFileOnDisk(file) {
   if (!file) return null;
   if (sessionKind(file)?.kind !== 'codex') return fs.existsSync(file) ? file : null;
   const plain = plainPath(file);
-  if (regularFile(plain)) return plain;
-  const compressed = plain + '.zst';
+  return regularFile(plain) ?? regularFile(plain + '.zst') ?? regularFile(plain);
+}
+
+function resolve(file, allowStream) {
+  const compressed = sessionFileOnDisk(file);
+  if (!isCompressedRollout(compressed)) return compressed;
+  const plain = plainPath(compressed);
   try {
     // A prior existence check can be cached longer than the decoded bytes.
     // Selected runs must refresh those bytes after e.g. an async fallback.

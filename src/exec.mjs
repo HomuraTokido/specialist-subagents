@@ -20,7 +20,7 @@ import { KINDS, message } from './presets.mjs';
 import { runSkill, skillEventText, skillNoticeText, skillSegmentText } from './skill-loop.mjs';
 import { prepareSessionFile, sameSessionFile } from './session-files.mjs';
 import { sessionKind } from './session-kind.mjs';
-import { sessionPressure } from './session-pressure.mjs';
+import { readSessionPressure } from './session-pressure.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RUN_DIR = path.join(ROOT, '.data', 'run');
@@ -1465,7 +1465,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
       // the seat's previous session and leave the hand-off eligible to retry.
       if (plan?.resumeFile && !killed()) {
         const sameSession = sameSessionFile(report?.sessionFile, plan.resumeFile) && report.load === 'resumed';
-        const observed = sameSession && sessionPressure(report.sessionFile).lastModel;
+        const observed = sameSession && (await readSessionPressure(report.sessionFile))?.pressure.lastModel;
         const changed = model => model && model !== plan.chain[0].model;
         if (!sameSession || changed(observed) || changed(report.actualModel)) {
           if (report) report.sessionFile = null;

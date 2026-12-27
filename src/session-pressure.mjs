@@ -2,6 +2,7 @@
 // request against the model's window. A rollout on disk can be much larger than
 // either one, especially after tool calls, repeated events and compaction.
 import { sessionKind } from './session-kind.mjs';
+import { prepareSessionFile } from './session-files.mjs';
 import { sessionChars, sessionTurns } from './cli-runner.mjs';
 import { DEFAULT_CONTEXT_TOKENS } from './presets.mjs';
 
@@ -14,6 +15,13 @@ export function contextTokensFor(file) {
 }
 
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
+
+// A streamed Codex tail lasts for one event-loop turn. Measure it here,
+// immediately after preparation, even when an earlier reader verified it.
+export async function readSessionPressure(file, windowTokens = null) {
+  const source = await prepareSessionFile(file);
+  return source ? { source, pressure: sessionPressure(source, windowTokens) } : null;
+}
 
 // The two watermarks use the same context estimate. The text-loading
 // budget is unrelated to either decision.

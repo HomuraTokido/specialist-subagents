@@ -16,8 +16,8 @@ import { pidAlive, runtimeIdentity } from './proc.mjs';
 import { assertRoleSpecs } from './role-contract.mjs';
 import { loadRoles } from './role-config.mjs';
 import * as skillLoop from './skill-loop.mjs';
-import { resolveSessionFile, sameSessionFile } from './session-files.mjs';
-import { sessionPressure } from './session-pressure.mjs';
+import { sameSessionFile } from './session-files.mjs';
+import { readSessionPressure } from './session-pressure.mjs';
 import { handoffTitles, missingHandoffNote, missingHandoffSections } from './handoff-doc.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -456,10 +456,13 @@ async function maybeWriteHandoff(result) {
   store.rememberWindow(row.id, row.session_file, continuation.backend.context_tokens);
   const node = 'context-80';
   if (store.handoffNodeDone({ seat: row.id, node })) return;
-  const sessionFile = resolveSessionFile(row.session_file);
-  if (!sessionFile) return;
-  const pressure = sessionPressure(sessionFile, continuation.backend.context_tokens);
-  if (!pressure.handoffDue) return;
+  const reading = await readSessionPressure(row.session_file, continuation.backend.context_tokens);
+  if (!reading?.pressure.handoffDue) return;
+  // The expert could have taken another task while the archive was streaming.
+  const latest = store.seatById(row.id);
+  if (latest?.state !== 'done' || latest.updated_at !== row.updated_at ||
+      !sameSessionFile(latest.session_file, reading.source) || store.handoffNodeDone({ seat: row.id, node })) return;
+  const { source: sessionFile, pressure } = reading;
   // Some CLIs report the resolved model in the session rather than stdout.
   const backend = pressure.lastModel
     ? { ...continuation.backend, model: pressure.lastModel } : continuation.backend;
@@ -790,6 +793,7 @@ export async function route(req, res) {
     if (view === 'compact') {
       const rows = store.listSeatsCompact({ state: state || null, cwd: url.searchParams.get('cwd') || null, domain: url.searchParams.get('domain') || null, role: url.searchParams.get('role') || null }, lang);
       // L-4 (2026-10-11): the roster line flags experts whose session has grown too long to keep as one.
+      await store.prepareSplitHints(rows);
       for (const row of rows) {
         try { row.suggest_split = store.suggestsSplit(row.seat, row.session_file); } catch { row.suggest_split = false; }
       }
@@ -820,6 +824,7 @@ export async function route(req, res) {
     // ?role= adds that role's seats (`instances`): the log panel's instance buttons when a card is open.
     // `hskills` is the header's error line while HSkills' skills directory is missing (skill-loop.mjs).
     const hskills = skillLoop.skillLibraryCheck(lang);
+    await store.prepareSplitHints();
     const view = store.wallView({ recent, role: url.searchParams.get('role') || null, lang });
     if (lang === 'en') for (const role of view.roles) role.title = role.role;
     return send(res, 200, {

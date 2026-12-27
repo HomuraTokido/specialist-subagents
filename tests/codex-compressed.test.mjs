@@ -8,7 +8,7 @@ import { handoffNote, sessionText } from '../src/cli-runner.mjs';
 import { codexQuotaIn, codexTokenTotalIn, readLatestCodexQuota } from '../src/presets.mjs';
 import { prepareSessionFile, resolveSessionFile, sameSessionFile } from '../src/session-files.mjs';
 import { sessionKind } from '../src/session-kind.mjs';
-import { sessionPressure } from '../src/session-pressure.mjs';
+import { readSessionPressure, sessionPressure } from '../src/session-pressure.mjs';
 import { FAKE_CODEX_BRAIN, sleep, startService, tempDir } from './lib/sandbox.mjs';
 
 const unavailable = /previous session file unavailable|原会话文件已不可用/i;
@@ -155,6 +155,73 @@ describe('compressed Codex sessions', () => {
     assert.doesNotMatch(second.notices, firstVisit);
     assert.equal(savedRun(second).load, 'loaded');
     assert.deepEqual(fs.readFileSync(compressed), bytes, 'the broken archive is left intact');
+  });
+
+  it('[L-4][C-1] the wall and roster refresh split hints from a large compressed Codex rollout', async () => {
+    const padding = JSON.stringify({ type: 'ignored', text: 'x'.repeat(4096) }) + '\n';
+    function archive(original, tokens, lines) {
+      const tail = [
+        { type: 'turn_context', payload: { model: 'fixture-model' } },
+        { type: 'event_msg', payload: {
+          type: 'token_count',
+          info: { model_context_window: 1000, last_token_usage: { total_tokens: tokens } },
+        } },
+      ].map((record) => JSON.stringify(record)).join('\n');
+      // Preserve the real session_meta header and put current pressure past 8 MiB.
+      return zstdCompressSync(original.toString('utf8') + padding.repeat(lines) + tail + '\n');
+    }
+
+    let original;
+    const { first, plain, compressed, bytes, uuid } = await seedSession('split-hint', (content) => {
+      original = content;
+      return archive(content, 810, 2048);
+    });
+    const compact = '/seats?view=compact&role=coder';
+    const oldTime = new Date(Date.now() - 60_000);
+    fs.utimesSync(compressed, oldTime, oldTime);
+    const highMtime = fs.statSync(compressed).mtimeMs;
+
+    async function expectHint(route, expected) {
+      const reply = await service.call('GET', route);
+      assert.equal(reply.status, 200, reply.text);
+      const experts = route === '/wall'
+        ? reply.json.roles.find((role) => role.role === 'coder')?.experts
+        : reply.json;
+      const expert = experts?.find((row) => row.seat === first.seat);
+      assert.ok(expert, `${route} lists ${first.seat}`);
+      assert.equal(expert.suggest_split, expected, `${route} split hint for ${first.seat}`);
+    }
+
+    function expectArchiveIntact(expected, mtime) {
+      assert.deepEqual(fs.readFileSync(compressed), expected, 'reading leaves the compressed rollout intact');
+      assert.equal(fs.statSync(compressed).mtimeMs, mtime);
+      assert.ok(!fs.readdirSync(path.dirname(plain)).some((name) => name.endsWith(`${uuid}.jsonl`)),
+        'reading does not restore a plain rollout');
+    }
+
+    await expectHint('/wall', true);
+    await expectHint(compact, true);
+    // The automatic handoff can run in a later turn, with no decoded tail left.
+    await prepareSessionFile(plain);
+    await new Promise(resolve => setImmediate(resolve));
+    const high = await readSessionPressure(plain, 1000);
+    assert.equal(high.source, compressed);
+    assert.equal(high.pressure.handoffDue, true);
+    assert.equal(high.pressure.lastModel, 'fixture-model');
+    expectArchiveIntact(bytes, highMtime);
+
+    const reduced = archive(original, 200, 2560);
+    assert.notEqual(reduced.length, bytes.length, 'rewriting changes the archive size');
+    fs.writeFileSync(compressed, reduced);
+    const lowMtime = fs.statSync(compressed).mtimeMs;
+    assert.notEqual(lowMtime, highMtime, 'rewriting changes the archive mtime');
+
+    await expectHint(compact, false);
+    await expectHint('/wall', false);
+    const low = await readSessionPressure(compressed, 1000);
+    assert.equal(low.pressure.estTokens, 200);
+    assert.equal(low.pressure.handoffDue, false);
+    expectArchiveIntact(reduced, lowMtime);
   });
 
   it('[C-1] reads the same history, pressure and usage across compression and restoration', () => {

@@ -14,8 +14,8 @@ import { equivalentCost } from './pricing.mjs';
 import { pidAlive } from './proc.mjs';
 import { expectedRule } from './expected-traces.mjs';
 import { language, message } from './presets.mjs';
-import { resolveSessionFile, sameSessionFile } from './session-files.mjs';
-import { contextTokensFor, sessionPressure } from './session-pressure.mjs';
+import { isCompressedRollout, resolveSessionFile, sameSessionFile, sessionFileOnDisk } from './session-files.mjs';
+import { contextTokensFor, readSessionPressure, sessionPressure } from './session-pressure.mjs';
 import { callerLabel } from './role-contract.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1891,26 +1891,53 @@ export function rememberWindow(seat, file, tokens) {
 const splitHints = new Map();
 const MAX_SPLIT_HINTS = 1024;
 
-export function suggestsSplit(seat, file) {
-  if (!file) return false;
-  const resolved = resolveSessionFile(file);
-  const stat = resolved ? fs.statSync(resolved, { bigint: true, throwIfNoEntry: false }) : null;
+function splitHintKey(seat, resolved) {
+  const stat = fs.statSync(resolved, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isFile() || !stat.size) {
-    splitHints.delete(resolved ?? file);
-    return false;
+    splitHints.delete(resolved);
+    return null;
   }
   const window = windowOverride(seat, resolved);
   const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, window].join(':');
   const hit = splitHints.get(resolved);
-  if (hit?.stamp === stamp) return hit.suggest;
+  return { resolved, window, stamp, cached: hit?.stamp === stamp ? hit.suggest : undefined };
+}
 
-  const pressure = sessionPressure(resolved, window);
+function rememberSplitHint({ resolved, stamp }, pressure) {
   // An empty parse can mean the writer temporarily held the file. Retry on the next refresh.
   if (pressure.chars || pressure.estTokens || pressure.hasCompaction) {
-    if (!hit && splitHints.size >= MAX_SPLIT_HINTS) splitHints.delete(splitHints.keys().next().value);
+    if (!splitHints.has(resolved) && splitHints.size >= MAX_SPLIT_HINTS) splitHints.delete(splitHints.keys().next().value);
     splitHints.set(resolved, { stamp, suggest: pressure.suggest });
   }
   return pressure.suggest;
+}
+
+// Prepare uncached compressed sessions before taking the synchronous wall
+// snapshot. Process them one at a time so decoded tails cannot pile up.
+export async function prepareSplitHints(rows = null) {
+  const seats = rows ?? conn().prepare(
+    "SELECT id AS seat, session_file FROM seats WHERE state != 'closed' AND session_file IS NOT NULL"
+  ).all();
+  for (const { seat, session_file: file } of seats) {
+    try {
+      const archive = sessionFileOnDisk(file);
+      if (!isCompressedRollout(archive)) continue;
+      const key = splitHintKey(seat, archive);
+      if (!key || key.cached !== undefined) continue;
+      const reading = await readSessionPressure(archive, key.window);
+      if (reading?.source === archive) rememberSplitHint(key, reading.pressure);
+    } catch {
+      // One missing or concurrently replaced file cannot hide the rest of the roster.
+    }
+  }
+}
+
+export function suggestsSplit(seat, file) {
+  const resolved = sessionFileOnDisk(file);
+  if (!resolved) return false;
+  const key = splitHintKey(seat, resolved);
+  if (!key) return false;
+  return key.cached ?? rememberSplitHint(key, sessionPressure(resolved, key.window));
 }
 
 // Count only a completed automatic hand-off for the requested threshold.
