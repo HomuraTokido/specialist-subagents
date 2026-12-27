@@ -2,7 +2,8 @@
 // request against the model's window. A rollout on disk can be much larger than
 // either one, especially after tool calls, repeated events and compaction.
 import { sessionKind } from './session-kind.mjs';
-import { sessionChars, sessionTurns } from './cli-runner.mjs';
+import { isCompressedRollout, prepareSessionFile } from './session-files.mjs';
+import { sessionChars, sessionTurns, turnsOfLine } from './cli-runner.mjs';
 import { DEFAULT_CONTEXT_TOKENS } from './presets.mjs';
 
 export const CHARS_PER_TOKEN = 3;
@@ -15,15 +16,36 @@ export function contextTokensFor(file) {
 
 const positive = (n) => Number.isSafeInteger(n) && n > 0;
 
+// A compacted event, model or token count may precede the retained text by
+// many MiB. Accept streamed results only for the archive that passed validation.
+export async function readSessionPressure(file, windowTokens = null) {
+  const scan = pressureMeter(file, windowTokens);
+  const source = await prepareSessionFile(file, { onRecord: scan.accept });
+  if (!source) return null;
+  const pressure = isCompressedRollout(source) ? scan.finish() : sessionPressure(source, windowTokens);
+  return { source, pressure };
+}
+
 // The two watermarks use the same context estimate. The text-loading
 // budget is unrelated to either decision.
 export function sessionPressure(file, windowTokens = null) {
+  const scan = pressureMeter(file, windowTokens);
+  sessionTurns(file, scan.accept);
+  return scan.finish();
+}
+
+function pressureMeter(file, windowTokens) {
   let context = positive(windowTokens) ? windowTokens : contextTokensFor(file);
   let lastTokens = null;
   let lastModel = null;
   let compacted = false;
   const kind = sessionKind(file)?.kind;
-  const turns = sessionTurns(file, (record) => {
+  let chars = 0;
+  function accept(record, turns = turnsOfLine(record)) {
+    if (turns.length) {
+      chars += (chars ? 2 : 0) + sessionChars(turns);
+      if (turns.some((turn) => turn.role === 'summary')) compacted = true;
+    }
     if (kind === 'antigravity' && record?.type === 'CHECKPOINT' && record.status === 'DONE') {
       compacted = true;
     }
@@ -55,12 +77,13 @@ export function sessionPressure(file, windowTokens = null) {
     if (positive(info?.model_context_window)) context = info.model_context_window;
     const latest = info?.last_token_usage?.total_tokens;
     if (positive(latest)) lastTokens = latest;
-  });
-  const chars = sessionChars(turns);
-  const hasCompaction = compacted || turns.some((turn) => turn.role === 'summary');
-  const estTokens = lastTokens ?? Math.floor(chars / CHARS_PER_TOKEN);
-  const half = context === null ? null : Math.ceil(context / 2);
-  const overHalf = half !== null && estTokens >= half;
-  const handoffDue = context !== null && estTokens * 5 >= context * 4;
-  return { chars, estTokens, context, lastModel, half, overHalf, handoffDue, hasCompaction, suggest: hasCompaction || overHalf };
+  }
+  function finish() {
+    const estTokens = lastTokens ?? Math.floor(chars / CHARS_PER_TOKEN);
+    const half = context === null ? null : Math.ceil(context / 2);
+    const overHalf = half !== null && estTokens >= half;
+    const handoffDue = context !== null && estTokens * 5 >= context * 4;
+    return { chars, estTokens, context, lastModel, half, overHalf, handoffDue, hasCompaction: compacted, suggest: compacted || overHalf };
+  }
+  return { accept, finish };
 }

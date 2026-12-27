@@ -14,7 +14,8 @@ import { equivalentCost } from './pricing.mjs';
 import { pidAlive } from './proc.mjs';
 import { expectedRule } from './expected-traces.mjs';
 import { language, message } from './presets.mjs';
-import { contextTokensFor, sessionPressure } from './session-pressure.mjs';
+import { isCompressedRollout, prepareSessionFile, sameSessionFile, sessionFileOnDisk } from './session-files.mjs';
+import { contextTokensFor, readSessionPressure, sessionPressure } from './session-pressure.mjs';
 import { callerLabel } from './role-contract.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -1876,7 +1877,7 @@ function windowOverride(seat, file) {
   ).get(seat);
   if (!event) return null;
   const saved = JSON.parse(event.body);
-  return saved.file === file ? saved.tokens : null;
+  return sameSessionFile(saved.file, file) ? saved.tokens : null;
 }
 
 export function rememberWindow(seat, file, tokens) {
@@ -1890,25 +1891,53 @@ export function rememberWindow(seat, file, tokens) {
 const splitHints = new Map();
 const MAX_SPLIT_HINTS = 1024;
 
-export function suggestsSplit(seat, file) {
-  if (!file) return false;
-  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+function splitHintKey(seat, resolved) {
+  const stat = fs.statSync(resolved, { bigint: true, throwIfNoEntry: false });
   if (!stat?.isFile() || !stat.size) {
-    splitHints.delete(file);
-    return false;
+    splitHints.delete(resolved);
+    return null;
   }
-  const window = windowOverride(seat, file);
+  const window = windowOverride(seat, resolved);
   const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, window].join(':');
-  const hit = splitHints.get(file);
-  if (hit?.stamp === stamp) return hit.suggest;
+  const hit = splitHints.get(resolved);
+  return { resolved, window, stamp, cached: hit?.stamp === stamp ? hit.suggest : undefined };
+}
 
-  const pressure = sessionPressure(file, window);
+function rememberSplitHint({ resolved, stamp }, pressure) {
   // An empty parse can mean the writer temporarily held the file. Retry on the next refresh.
   if (pressure.chars || pressure.estTokens || pressure.hasCompaction) {
-    if (!hit && splitHints.size >= MAX_SPLIT_HINTS) splitHints.delete(splitHints.keys().next().value);
-    splitHints.set(file, { stamp, suggest: pressure.suggest });
+    if (!splitHints.has(resolved) && splitHints.size >= MAX_SPLIT_HINTS) splitHints.delete(splitHints.keys().next().value);
+    splitHints.set(resolved, { stamp, suggest: pressure.suggest });
   }
   return pressure.suggest;
+}
+
+// Prepare uncached compressed sessions before taking the synchronous wall
+// snapshot. Process them one at a time so decoded tails cannot pile up.
+export async function prepareSplitHints(rows = null) {
+  const seats = rows ?? conn().prepare(
+    "SELECT id AS seat, session_file FROM seats WHERE state != 'closed' AND session_file IS NOT NULL"
+  ).all();
+  for (const { seat, session_file: file } of seats) {
+    try {
+      const archive = sessionFileOnDisk(file);
+      if (!isCompressedRollout(archive)) continue;
+      const key = splitHintKey(seat, archive);
+      if (!key || key.cached !== undefined) continue;
+      const reading = await readSessionPressure(archive, key.window);
+      if (reading?.source === archive) rememberSplitHint(key, reading.pressure);
+    } catch {
+      // One missing or concurrently replaced file cannot hide the rest of the roster.
+    }
+  }
+}
+
+export function suggestsSplit(seat, file) {
+  const resolved = sessionFileOnDisk(file);
+  if (!resolved) return false;
+  const key = splitHintKey(seat, resolved);
+  if (!key) return false;
+  return key.cached ?? rememberSplitHint(key, sessionPressure(resolved, key.window));
 }
 
 // Count only a completed automatic hand-off for the requested threshold.
@@ -2029,7 +2058,7 @@ function peerHandoffs(expert, limit = 5) {
 // under its newest run), the session the seat row still names (a ledger from before the runs table has no
 // run rows for it), and the hand-off documents, newest first. Missing files are left out: a path the
 // expert cannot open is worse than no path. `handoff` is the newest own recovery summary, or ''.
-export function expertRecords(expert, { limit = 10 } = {}) {
+export async function expertRecords(expert, { limit = 10 } = {}) {
   const entries = [];
   const seen = new Set();
   const add = (kind, file, at) => {
@@ -2039,12 +2068,22 @@ export function expertRecords(expert, { limit = 10 } = {}) {
     seen.add(abs);
     entries.push({ kind, file: abs, at: at ?? null });
   };
+  // Earlier runs can name a different rollout than the active one. Validate each
+  // distinct path once, sequentially, so several large archives never inflate at once.
+  const attempted = new Set();
+  const addSession = async (file, at) => {
+    if (!file || attempted.has(file)) return;
+    attempted.add(file);
+    add('session', await prepareSessionFile(path.resolve(file), { pathOnly: true }), at);
+  };
   const runs = expertRuns(expert, { limit });
   const held = conn().prepare('SELECT session_file, updated_at, pending_handoff FROM seats WHERE id = ?').get(expert);
-  if (held?.session_file && !runs.some((run) => run.session_file === held.session_file)) add('session', held.session_file, held.updated_at);
+  if (held?.session_file && !runs.some((run) => sameSessionFile(run.session_file, held.session_file))) {
+    await addSession(held.session_file, held.updated_at);
+  }
   for (const run of runs) {
     const at = run.ended_at ?? run.started_at;
-    add('session', run.session_file, at);
+    await addSession(run.session_file, at);
     add('report', run.report_file, at);
   }
   let handoffs = [];

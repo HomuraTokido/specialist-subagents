@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { completeTurn } from './fake-codex-usage.mjs';
 import path from 'node:path';
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { respond } from './fake-brain.mjs';
 
 const args = process.argv.slice(2);
@@ -35,8 +36,16 @@ const sessions = path.join(process.env.CODEX_HOME, 'sessions');
 fs.mkdirSync(sessions, { recursive: true });
 const rollout = path.join(sessions, `rollout-2026-01-01T00-00-00-${threadId}.jsonl`);
 
+// Codex restores its plain rollout when resuming a compressed thread.
+if (resumeAt >= 0 && path.dirname(rollout) === sessions && !fs.existsSync(rollout) && fs.existsSync(`${rollout}.zst`)) {
+  const restored = zstdDecompressSync(fs.readFileSync(`${rollout}.zst`));
+  fs.writeFileSync(rollout, restored, { flag: 'wx' });
+}
+
 // The file exists from the first moment, so a run killed mid-way still leaves a session to find.
-if (!fs.existsSync(rollout)) fs.writeFileSync(rollout, '{}\n');
+if (!fs.existsSync(rollout)) {
+  fs.writeFileSync(rollout, JSON.stringify({ type: 'session_meta', payload: { id: threadId } }) + '\n');
+}
 
 const history = [];
 if (resumeAt >= 0) {
@@ -87,3 +96,11 @@ say({ type: 'item.completed', item: { type: 'agent_message', text: answer } });
 const turn = [{ role: 'user', text: prompt }, ...(transcript ? [{ role: 'tool', text: transcript }] : []), { role: 'assistant', text: answer }];
 fs.appendFileSync(rollout, turn.map((line) => `${JSON.stringify(line)}\n`).join(''));
 completeTurn(rollout);
+
+// Model a rollout archived between the closing turn and the runner's final lookup.
+if (closing && process.env.FAKE_CODEX_ARCHIVE_ON_CLOSE && process.env.FAKE_CODEX_ARCHIVE_ON_CLOSE === fs.realpathSync('.')) {
+  const padding = JSON.stringify({ type: 'ignored', text: 'x'.repeat(4096) }) + '\n';
+  const bytes = zstdCompressSync(fs.readFileSync(rollout, 'utf8') + padding.repeat(2048));
+  fs.writeFileSync(`${rollout}.zst`, bytes, { flag: 'wx' });
+  fs.renameSync(rollout, `${rollout}.unavailable`);
+}

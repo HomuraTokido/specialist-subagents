@@ -248,6 +248,8 @@ MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调�
 
 上下文占用达到 50% 时提示拆分，达到 80% 时才在业务结束后自动写交接。此前发生过压缩也会提示拆分。交接沿用实际完成任务的后端、模型和会话。无法续接时不换模型重跑，等下次成功完成业务再判断。每个座位在该阈值只成功交接一次。优先读取最近一次请求的用量，没有数据时按正文估算。60,000 字符只用于装载历史。
 
+Codex 压缩旧会话后，座位仍可按原线程 ID 续接。服务会查找台账中的 `.jsonl` 文件及同名 `.jsonl.zst`，两者并存时优先使用普通文件。文件由 Codex 管理，无需手动解压或修改台账。原文缺失或压缩文件不可读时，座位仍可利用保留的专长说明、待办和报告。
+
 - **连续性与分身**（`src/exec.mjs`、`src/closing.mjs`）：每次 run 记录续接会话、装载记录或全新对象等方式。任务附带近期记录、`SPECIALIST_SEAT_HANDOFF_FILE` 与目录变化摘要；合同 / skill 变更通过 `resume-notice.md` 增量告知。座位正忙或显式 `fork` 时派生并行分身，结束后记录归回主座位、关闭分身。超长任务经 `task.md` 透传，避开命令行长度限制。
 - **异步进程树清理与孤儿接管**（`src/proc.mjs`）：Windows 异步执行 `taskkill /PID <pid> /T /F`，POSIX 按进程组终止，不阻塞事件循环。daemon 重启后接管台账中仍存活的进程并完成统一收尾。
 - **困难豁免与审核门**（`src/skill-loop.mjs`、`src/expected-traces.mjs`）：累计 5 条困难触发 `refiner` 条件检查。`expected_traces` 豁免 `tester` 测出代码失败、`coder` 查旧引用零命中等正常岗位现象；越界、异常报错、连续重复重试进入证据账本。候选 `SKILL.md` 经人工 / 组长 `enable` 后才写入配置的 skills 仓库。未配 `hskills` 可用纯合同模式；`skill_loop: false` 关闭单岗提炼。

@@ -228,14 +228,15 @@ it('merge documents never hide the latest own summary, pending or consumed', asy
     for (const name of ['03', '04']) {
       const file = write(name);
       store.setPendingHandoff({ seat, file, from: 'other' });
-      assert.equal(store.expertRecords(seat).handoff, own);
+      assert.equal((await store.expertRecords(seat)).handoff, own);
       assert.equal(store.takePendingHandoff(seat).file, file);
       store.recordEvent({ seat, kind: 'handoff', body: 'Received (' + file + ')' });
-      assert.equal(store.expertRecords(seat).handoff, own);
+      assert.equal((await store.expertRecords(seat)).handoff, own);
     }
     const latest = write('05');
-    assert.equal(store.expertRecords(seat).handoff, latest);
-    assert.equal(store.expertRecords(seat).entries.filter(e => e.kind === 'handoff').length, 5);
+    const records = await store.expertRecords(seat);
+    assert.equal(records.handoff, latest);
+    assert.equal(records.entries.filter(e => e.kind === 'handoff').length, 5);
   } finally { ctx.cleanup(); }
 });
 

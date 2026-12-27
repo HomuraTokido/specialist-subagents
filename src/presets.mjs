@@ -19,6 +19,7 @@ import { geminiKeyAvailable } from './agy-env.mjs';
 import { hwikiAvailable } from './hwiki-availability.mjs';
 import { defaultLanguage, KINDS, LEVELS, rolePreferences } from './options.mjs';
 import { loadRoles } from './role-config.mjs';
+import { isCompressedRollout, readSessionBytes, resolveSessionFile } from './session-files.mjs';
 
 export { KINDS, LEVELS };
 
@@ -266,8 +267,8 @@ function windowQuota(w, nowSec) {
 
 // Quota as one Codex rollout last saw it, in percent and reset timestamp. A window whose reset time
 // has passed counts as empty, since the percent recorded before it is stale.
-// The rollout is read from the tail, 256KB at a time and at most 2MB, so a long session does not
-// pull the whole file into the process just to find the last rate_limits line.
+// Search at most 2 MiB from the tail. Plain files are read in 256 KiB chunks.
+// A compressed snapshot needs decoding first, since Zstandard is not seekable.
 const QUOTA_TAIL_CHUNK = 262144;
 const QUOTA_TAIL_CHUNKS = 8;
 const MAX_ROLLOUT_STATS = 20000;
@@ -277,15 +278,17 @@ const quotaScanCache = new Map();
 function latestRolloutEntry(file, marker, matches) {
   let fd = null;
   try {
-    const stat = fs.statSync(file);
-    fd = fs.openSync(file, 'r');
-    let pos = stat.size;
+    const source = resolveSessionFile(file);
+    if (!source) return null;
+    const snapshot = isCompressedRollout(source) ? readSessionBytes(source) : null;
+    if (!snapshot) fd = fs.openSync(source, 'r');
+    let pos = snapshot ? snapshot.length : fs.fstatSync(fd).size;
     let carry = '';
     for (let n = 0; n < QUOTA_TAIL_CHUNKS && pos > 0; n += 1) {
       const size = Math.min(QUOTA_TAIL_CHUNK, pos);
       pos -= size;
-      const buf = Buffer.alloc(size);
-      const nread = fs.readSync(fd, buf, 0, size, pos);
+      const buf = snapshot ? snapshot.subarray(pos, pos + size) : Buffer.alloc(size);
+      const nread = snapshot ? buf.length : fs.readSync(fd, buf, 0, size, pos);
       let text = buf.subarray(0, nread).toString('utf8') + carry;
       carry = '';
       if (pos > 0) {
@@ -373,6 +376,8 @@ function collectRecentRollouts(dir, state) {
     state.truncated = true;
     return;
   }
+  // Routing uses live rollouts. Compressing an old conversation must not make
+  // its quota snapshot outrank a newer one or trigger a bulk decode on refresh.
   for (const e of entries) {
     if (!e.isFile() || !e.name.endsWith('.jsonl')) continue;
     if (state.scanned >= state.maxStats) {
