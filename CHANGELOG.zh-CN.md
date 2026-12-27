@@ -2,29 +2,32 @@
 
 **[English](./CHANGELOG.md) · 简体中文** · [使用说明](./README.zh-CN.md)
 
-## 待发布
+## [0.3.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.3.0) — 2026-12-27
 
 ### 新增
 
 - 派生仓库可通过 `PUBLIC_BASE` 和 `npm run check:shared` 检查所有上游文件是否原样保留。
 - 岗位的首选后端、档位、后端名单、自动改进和 skill 注入可在 `preferences.json` 分别设置。设置页与派工遵守相同的后端范围。
-- Product 1.1.0 按真实使用路径写可判定的验收用例。Web Researcher 1.4.3 增加视频原件、活动条件与实测数据的核对要求。
+- 新增只读岗位 [Product](./dispatch/zh-CN/product.md)（1.1.0），按需把用户看得到的操作步骤和结果写成验收用例，由调用方决定是否采纳。
+- Web Researcher 1.4.3 增加视频原件、活动条件与实测数据的核对要求。
 - 支持用 `preferences.json` 配置成员上下文、低频改进和 Windows 用户环境恢复。
 - 每单可单独指定档位。模型选择器始终列出完整目录，并提供单独的自定义入口。
 - 联网岗位支持 Codex 原生搜索。新增可选的低频改进、精简上下文和手动回滚。
-- Codex 与 Antigravity 按宿主使用完成通知或后台等待。Windows 登录启动改用 `-Install` 创建无窗口快捷方式，`-Remove` 停用。
-
-- 新增只读岗位 [Product](./dispatch/zh-CN/product.md)。按需调用，依据用户看得到的操作步骤和结果提出验收用例，由调用方决定是否采纳。
+- Codex 与 Antigravity 按宿主使用完成通知或后台等待。Codex Desktop 通过 SSH 连接 Linux 时，如果已开启通知且 Linux 端的 app server 仍载有原对话，任务完成后可唤醒该对话。
+- Windows 登录启动改用 `-Install` 创建无窗口快捷方式，`-Remove` 停用。
 
 ### 变更
 
+- 之前采用 MIT 的代码和文档改用 [MIT + NO CLAUDE（MITNC-1.0）](./LICENSE)。素材另有授权条款，见 [NOTICE](./NOTICE)。
 - Codex 新开和续接任务共用内置岗位说明，明确交互主会话专属规则的适用范围。
 - 岗位墙和名录复用未变化会话的拆分提示，文件或上下文上限改变后重新计算。
 - `web_researcher` 明示联网工具已有的 shell 能力，实际工具清单不变。
 
 ### 修复
 
-- 最后一次尝试用量未知时，整单不参与计价。外部会话文件失效时明确提示可用的历史记录。
+- Codex 的 `.jsonl` 原文件已移除时，可从有效的 `.jsonl.zst` 压缩记录续接原线程。拆分提示和自动交接也能识别压缩记录。
+- 原会话无法续接时，新会话可以从已有报告或台账读取一段带来源和原任务号的摘录。空白分身跳过这一步。
+- 最后一次尝试用量未知时，整单不参与计价。
 - Windows 恢复提示会识别登录快捷方式，安装指令包含 `-Install`。联网研究选后端前检查 Hwiki 写回条件。
 - 重启时核对进程启动时间，恢复未结任务及取消记录，自动交接续用实际模型。等待提示按单号取结果。
 - Codex 换后端前的用量单独计价。岗位停用 skill 时通知续接会话，保存设置时也检查 Codex 推理档。
@@ -33,6 +36,10 @@
 - Linux 看门狗通过 `bash tools/install-watchdog-linux.sh --install` 安装，支持含空格路径，生成的配置未通过检查时保留原文件。
 - 成本报告显示计价覆盖率。缺失价格的任务不再拉低每采用一单的成本。补充 Claude 5.5 和 Gemini 相关型号及推理档位的标价。
 - Antigravity 完成 `CHECKPOINT` 压缩后，即使上下文占用降到 50% 以下，名录也会提示拆分座位。
+
+### 从 0.2.0 升级
+
+保留原有数据目录和本地 `preferences.json`。更新代码后，趁没有在途任务时重启 daemon，并让各 MCP 客户端重新连接。没有 `preferences.json` 也能使用。派生版本请按各自的维护说明升级。
 
 ## [0.2.0](https://github.com/HomuraTokido/specialist-subagents/releases/tag/v0.2.0) — 2026-12-16
 
