@@ -31,7 +31,9 @@ node --test --test-concurrency=4 "tests/**/*.test.mjs"
 ## 改代码的规矩
 
 - 改法由组长定死，`coder` 照做；需要调查或判断的部分先派 `explorer` 出图（`dispatch/coder.md`）。
-- 改动在 git worktree 里做（`.worktrees/<分支名>`），不碰正在提供服务的 main 工作区；重启服务前先确认没有在跑的单子（`node bin/specialist-subagents.mjs stop` 后看门狗一分钟内用新代码拉起）。
+- 修改自己正在使用的 Specialist 前，先核对服务实际从哪个目录启动。另用独立 clone 开发，已有独立开发 clone 可以复用。不要在服务副本里修改文件或从它创建开发 worktree。
+- 隔离要求针对服务副本。在独立 clone 内，按项目分支约定使用 main 或另建 worktree（`.worktrees/<分支名>`）。修改源码不自动授权切换服务。
+- 获准切换时，先在服务在线期间备份并验证恢复路径。等正在执行的任务结束，在任务间的短空档复核并切换，无需长时间停用。使用默认看门狗时，执行 `node bin/specialist-subagents.mjs stop` 后，看门狗会在一分钟内用新代码拉起服务。
 
 ## 岗位墙的「最佳默认」
 
