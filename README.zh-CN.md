@@ -228,6 +228,8 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调用也会被拒绝。按 `seat_start.next` 操作。Codex 收到完成通知后按原 run 调用 `task_result`，未登记通知时稍后按 run 取回。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
 
+开启 `SPECIALIST_SUBAGENTS_CODEX_NOTIFY=1` 后优先使用 Desktop 工具管道。Linux 没有该管道时，MCP 可经本机 Codex App Server 的私有 socket 将任务完成事件交回已加载的原会话。此方式需要服务端支持 `turn/start.toolOutput`，并装有 Node 的可选模块 `ws`（Debian 软件包 `node-ws`）。更新后请在 Desktop 新会话中使用。投递被拒绝或结果不明时不会自动重发。
+
 服务环境变量取 `1` 开启、`0` 关闭。`SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` 精简普通成员的上下文，保留项目规则。`SPECIALIST_SUBAGENTS_REFINE_BY_AGE` 每小时检查低频岗位，至少 2 条新困难且最早已满 14 天时也可派出 refiner，可能增加模型调用。条数和天数分别由 `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT`、`SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS` 调整。两项默认关闭，原有 5 条触发规则保留。
 
 如需恢复上一份备份，可用 `node bin/specialist-subagents.mjs rollback <岗位> --reason "原因"` 或 `skill_rollback`。没有备份时拒绝恢复。现行文件有手工改动时先核对，再决定是否用 `--force` 跳过当前文件校验。

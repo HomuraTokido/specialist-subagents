@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { CodexCompletionBridge, callerMetadata } from '../src/codex-completion-bridge.mjs';
+import { CodexCompletionBridge, NativeAppClient, callerMetadata } from '../src/codex-completion-bridge.mjs';
 
 const meta = { 'openai/threadId': 'caller', 'openai/turnId': 'turn-1' };
 const started = { run: 41, seat: 'seat-coder-1', task: 'PRIVATE TASK' };
 const tick = () => new Promise((resolve) => setImmediate(resolve));
-function fixture(t, enabled = true) {
+function fixture(t, enabled = true, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-bridge-'));
   const stateDir = path.join(root, 'receipts');
   const requests = [], waits = [], completions = new Map();
@@ -26,7 +26,7 @@ function fixture(t, enabled = true) {
     waitForRun(args, config) {
       waits.push({ args, config });
       return new Promise((resolve) => completions.set(args.run, resolve));
-    } };
+    }, ...overrides };
   const bridge = new CodexCompletionBridge(options);
   t.after(() => { bridge.close(); fs.rmSync(root, { recursive: true, force: true }); });
   const receipts = () => fs.readdirSync(stateDir).filter((name) => name.endsWith('.json'))
@@ -34,6 +34,85 @@ function fixture(t, enabled = true) {
   return { bridge, options, appClient, requests, waits, completions, receipts, stateDir };
 }
 const sends = (f) => f.requests.filter((r) => r.method === 'tools/call');
+
+function fakeServer() {
+  return {
+    checks: [], deliveries: [], closed: false,
+    async check(threadId) { this.checks.push(threadId); },
+    async deliver(threadId, prompt) { this.deliveries.push({ threadId, prompt }); },
+    close() { this.closed = true; },
+  };
+}
+
+test('O-2: Linux delivers once to the original thread and run after seat reuse', async (t) => {
+  const serverClient = fakeServer();
+  const f = fixture(t, true, { appClient: undefined, serverClient });
+  await Promise.all([f.bridge.register(started, meta), f.bridge.register(started, meta)]);
+  await f.bridge.register({ ...started, run: 42 }, { ...meta, 'openai/threadId': 'other' });
+  assert.deepEqual(serverClient.checks, ['caller', 'other']);
+  assert.deepEqual(f.waits.map((w) => w.args.run), [41, 42]);
+  f.completions.get(41)({ ended: true, status: 'done', text: 'PRIVATE REPORT' });
+  await tick();
+  assert.equal((await f.bridge.register(started, meta)).state, 'unavailable');
+  assert.equal(serverClient.deliveries.length, 1);
+  const [{ threadId, prompt }] = serverClient.deliveries;
+  assert.equal(threadId, 'caller');
+  assert.match(prompt, /task_result\(run=41\)/);
+  assert.doesNotMatch(prompt, /PRIVATE/);
+  assert.equal(f.receipts().find((r) => r.run === 41).state, 'delivered');
+  f.bridge.close();
+  assert.equal(serverClient.closed, true);
+});
+
+test('O-2: Linux check failure returns a generic reason without starting a wait', async (t) => {
+  const serverClient = fakeServer();
+  serverClient.check = async () => { throw new Error('PRIVATE SERVER ERROR'); };
+  const f = fixture(t, true, { appClient: undefined, serverClient });
+  const result = await f.bridge.register(started, meta);
+  assert.equal(result.state, 'unavailable');
+  assert.match(result.reason, /Linux.*unavailable/);
+  assert.equal(f.waits.length, 0);
+  assert.equal(f.receipts()[0].state, 'delivery_failed');
+  assert.doesNotMatch(JSON.stringify([result, f.receipts()]), /PRIVATE/);
+});
+
+test('O-2: Linux rejection and unknown delivery remain distinct and prevent resend after restart', async (t) => {
+  const serverClient = fakeServer();
+  serverClient.deliver = async (threadId, prompt) => {
+    serverClient.deliveries.push({ threadId, prompt });
+    throw Object.assign(new Error('PRIVATE ERROR'), { deliveryUnknown: serverClient.deliveries.length === 2 });
+  };
+  const f = fixture(t, true, { appClient: undefined, serverClient });
+  for (const [run, state] of [[41, 'delivery_failed'], [42, 'delivery_unknown']]) {
+    await f.bridge.register({ ...started, run }, meta);
+    f.completions.get(run)({ ended: true, status: 'done' });
+    await tick();
+    assert.equal(f.receipts().find((r) => r.run === run).state, state);
+  }
+  assert.equal(serverClient.deliveries.length, 2);
+  assert.doesNotMatch(JSON.stringify(f.receipts()), /PRIVATE/);
+  f.bridge.close();
+  const next = fakeServer();
+  const restarted = new CodexCompletionBridge({ ...f.options, serverClient: next });
+  t.after(() => restarted.close());
+  for (const run of [41, 42]) {
+    assert.equal((await restarted.register({ ...started, run }, meta)).state, 'unavailable');
+  }
+  assert.deepEqual(next.checks, []);
+  assert.deepEqual(next.deliveries, []);
+});
+
+test('O-2: a configured native pipe never falls back to Linux when connection fails', async (t) => {
+  const serverClient = fakeServer();
+  const connect = t.mock.method(NativeAppClient.prototype, 'connect', async () => { throw new Error('offline'); });
+  const f = fixture(t, true, { appClient: undefined, serverClient,
+    env: { SPECIALIST_SUBAGENTS_CODEX_NOTIFY: '1', CODEX_APP_TOOLS_PIPE_PATH: 'native-pipe' } });
+  assert.deepEqual(await f.bridge.register(started, meta),
+    { state: 'unavailable', reason: 'App access or completion registration unavailable' });
+  assert.equal(connect.mock.callCount(), 1);
+  assert.deepEqual(serverClient.checks, []);
+  assert.deepEqual(serverClient.deliveries, []);
+});
 
 test('O-2: only official metadata binds the caller, including JSON turn metadata', async (t) => {
   const f = fixture(t);
@@ -129,8 +208,9 @@ test('O-2: disconnect after send stays unknown and never resends, even after res
   assert.equal(sends(f).length, 1);
 });
 
-test('O-2: App discovery rejection and unconfirmed delivery never report success', async (t) => {
-  const f = fixture(t);
+test('O-2: injected App discovery rejection and unconfirmed delivery never fall back to Linux', async (t) => {
+  const serverClient = fakeServer();
+  const f = fixture(t, true, { serverClient });
   f.appClient.request = async () => { throw new Error('unavailable'); };
   assert.equal((await f.bridge.register(started, meta)).state, 'unavailable');
   assert.equal(f.waits.length, 0);
@@ -141,6 +221,8 @@ test('O-2: App discovery rejection and unconfirmed delivery never report success
   f.completions.get(42)({ ended: true, status: 'done' });
   await tick();
   assert.equal(f.receipts().find((r) => r.run === 42).state, 'delivery_failed');
+  assert.deepEqual(serverClient.checks, []);
+  assert.deepEqual(serverClient.deliveries, []);
 });
 
 test('O-2: first valid registration restores only same-chat watching receipts', async (t) => {

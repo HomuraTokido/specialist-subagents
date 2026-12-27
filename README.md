@@ -228,6 +228,8 @@ To inherit every upstream file unchanged, add `PUBLIC_BASE` to the downstream re
 
 After the MCP handshake, Codex and Antigravity omit `task_wait` and refuse cached calls to it. Follow `seat_start.next`. Codex uses a completion notification and `task_result` for the same run. If no notification was registered, retrieve the result by run ID later. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
 
+With `SPECIALIST_SUBAGENTS_CODEX_NOTIFY=1`, the Desktop tools pipe takes priority. On Linux without that pipe, the MCP server can return terminal events to the original loaded thread via the private local Codex App Server socket. This requires a server supporting `turn/start.toolOutput` and the optional Node `ws` module (Debian package `node-ws`). Use a new Desktop thread after updating. A rejected or unconfirmed send never triggers a second attempt.
+
 Two optional policies accept `1` (on) or `0` (off) in the service environment. `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` reduces ordinary worker context while retaining project rules. `SPECIALIST_SUBAGENTS_REFINE_BY_AGE` also checks low-volume roles every hour. With at least two new difficulties and the oldest at least 14 days old, it can dispatch a refiner and incur model usage. Adjust the thresholds with `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT` and `SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS`. Both policies are off by default. Existing five-item batch refinement stays enabled.
 
 Use `node bin/specialist-subagents.mjs rollback <role> --reason "why"` or `skill_rollback` to restore a previous backup. A missing backup blocks restoration. Inspect local edits before using `--force` to override the current file check.

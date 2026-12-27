@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
+import { LinuxAppServerClient } from './codex-app-server.mjs';
 
 const MAX_FRAME = 8 * 1024 * 1024;
 const TIMEOUT_MS = 3000;
@@ -136,12 +137,13 @@ export class NativeAppClient {
 }
 
 export class CodexCompletionBridge {
-  constructor({ waitForRun, env = process.env, stateDir, appClient } = {}) {
+  constructor({ waitForRun, env = process.env, stateDir, appClient, serverClient } = {}) {
     this.waitForRun = waitForRun;
     this.controller = new AbortController();
     this.env = env;
     this.stateDir = stateDir;
     this.appClient = appClient;
+    this.serverClient = serverClient;
     this.enabled = env.SPECIALIST_SUBAGENTS_CODEX_NOTIFY === '1';
     this.closed = false;
     this.registrations = new Map();
@@ -213,30 +215,38 @@ export class CodexCompletionBridge {
   }
 
   async registerCaller(started, caller) {
+    const pipePath = this.env.CODEX_APP_TOOLS_PIPE_PATH;
+    const useServer = !this.appClient && !nonempty(pipePath) && (this.serverClient != null || process.platform === 'linux');
     let receipt = { ...caller, run: started.run, seat: started.seat, state: 'watching',
       error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
     try {
       if (fs.existsSync(this.file(receipt))) receipt = this.read(this.file(receipt));
       if (receipt.state !== 'watching') return this.unavailable(`Receipt is ${receipt.state}; no automatic resend`);
       if (this.watchers.has(this.key(receipt.threadId, receipt.run))) return { state: 'watching', run: receipt.run };
-      if (!this.appClient) {
-        if (!nonempty(this.env.CODEX_APP_TOOLS_PIPE_PATH)) throw failure('App pipe unavailable');
-        this.appClient = new NativeAppClient(this.env.CODEX_APP_TOOLS_PIPE_PATH);
-      }
-      const listed = await this.appClient.request('tools/list', { threadStartKind: 'all' });
-      if (!listed?.tools?.some((tool) => tool.name === 'send_message_to_thread' && tool.namespace === 'codex_app')) {
-        throw failure('App completion tool unavailable');
+      if (useServer) {
+        this.serverClient ??= new LinuxAppServerClient(this.env);
+        await this.serverClient.check(caller.threadId);
+      } else {
+        if (!this.appClient) {
+          if (!nonempty(pipePath)) throw failure('App pipe unavailable');
+          this.appClient = new NativeAppClient(pipePath);
+        }
+        const listed = await this.appClient.request('tools/list', { threadStartKind: 'all' });
+        if (!listed?.tools?.some((tool) => tool.name === 'send_message_to_thread' && tool.namespace === 'codex_app')) {
+          throw failure('App completion tool unavailable');
+        }
       }
       if (this.closed) throw failure('Completion bridge closed');
       // Another registration may have restored this receipt while discovery was pending.
       this.save(receipt, true);
       receipt = this.read(this.file(receipt));
       if (receipt.state !== 'watching') return this.unavailable(`Receipt is ${receipt.state}; no automatic resend`);
-      this.recover(caller.threadId);
-      this.watch(receipt);
+      this.recover(caller.threadId, useServer);
+      this.watch(receipt, useServer);
       return { state: 'watching', run: receipt.run };
     } catch {
-      const reason = 'App access or completion registration unavailable';
+      const reason = useServer ? 'Linux App Server or completion registration unavailable'
+        : 'App access or completion registration unavailable';
       this.log(reason);
       // Do not overwrite a watcher or an in-flight/delivered receipt on a later failed registration.
       if (!this.watchers.has(this.key(receipt.threadId, receipt.run)) && receipt.state === 'watching') {
@@ -248,19 +258,19 @@ export class CodexCompletionBridge {
     }
   }
 
-  recover(threadId) {
+  recover(threadId, useServer) {
     if (this.recovered.has(threadId)) return;
     for (const name of fs.readdirSync(this.stateDir)) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
       try {
         const receipt = this.read(path.join(this.stateDir, name));
-        if (receipt.threadId === threadId && receipt.state === 'watching') this.watch(receipt);
+        if (receipt.threadId === threadId && receipt.state === 'watching') this.watch(receipt, useServer);
       } catch { this.log('Completion receipt unreadable'); }
     }
     this.recovered.add(threadId);
   }
 
-  watch(receipt) {
+  watch(receipt, useServer) {
     const key = this.key(receipt.threadId, receipt.run);
     if (this.closed || this.watchers.has(key)) return;
     this.watchers.add(key);
@@ -280,13 +290,17 @@ export class CodexCompletionBridge {
       try {
         const status = typeof result.status === 'string' && /^[a-z_]+$/.test(result.status) ? result.status : 'unknown';
         const prompt = `运行 #${receipt.run}（座位 ${receipt.seat}）已结束，status=${status}。请用 task_result(run=${receipt.run}) 取回结果，并按原授权验收。`;
-        const response = await this.appClient.request('tools/call', {
-          namespace: 'codex_app', tool: 'send_message_to_thread',
-          arguments: { threadId: receipt.threadId, prompt },
-          callerSource: 'codex', hostId: 'local', threadId: receipt.threadId,
-          turnId: receipt.turnId, callId: randomUUID(),
-        });
-        if (response?.success !== true) throw failure('App did not confirm delivery');
+        if (useServer) {
+          await this.serverClient.deliver(receipt.threadId, prompt);
+        } else {
+          const response = await this.appClient.request('tools/call', {
+            namespace: 'codex_app', tool: 'send_message_to_thread',
+            arguments: { threadId: receipt.threadId, prompt },
+            callerSource: 'codex', hostId: 'local', threadId: receipt.threadId,
+            turnId: receipt.turnId, callId: randomUUID(),
+          });
+          if (response?.success !== true) throw failure('App did not confirm delivery');
+        }
         if (this.closed) throw failure('Bridge closed during delivery', true);
         this.setState(receipt, 'delivered');
       } catch (err) {
@@ -305,6 +319,9 @@ export class CodexCompletionBridge {
   close() {
     this.closed = true;
     this.controller.abort();
-    if (this.enabled) this.appClient?.close();
+    if (this.enabled) {
+      this.appClient?.close();
+      this.serverClient?.close();
+    }
   }
 }
