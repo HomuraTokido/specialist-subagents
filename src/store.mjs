@@ -14,6 +14,7 @@ import { equivalentCost } from './pricing.mjs';
 import { pidAlive } from './proc.mjs';
 import { expectedRule } from './expected-traces.mjs';
 import { language, message } from './presets.mjs';
+import { resolveSessionFile, sameSessionFile } from './session-files.mjs';
 import { contextTokensFor, sessionPressure } from './session-pressure.mjs';
 import { callerLabel } from './role-contract.mjs';
 
@@ -1876,7 +1877,7 @@ function windowOverride(seat, file) {
   ).get(seat);
   if (!event) return null;
   const saved = JSON.parse(event.body);
-  return saved.file === file ? saved.tokens : null;
+  return sameSessionFile(saved.file, file) ? saved.tokens : null;
 }
 
 export function rememberWindow(seat, file, tokens) {
@@ -1892,21 +1893,22 @@ const MAX_SPLIT_HINTS = 1024;
 
 export function suggestsSplit(seat, file) {
   if (!file) return false;
-  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  const resolved = resolveSessionFile(file);
+  const stat = resolved ? fs.statSync(resolved, { bigint: true, throwIfNoEntry: false }) : null;
   if (!stat?.isFile() || !stat.size) {
-    splitHints.delete(file);
+    splitHints.delete(resolved ?? file);
     return false;
   }
-  const window = windowOverride(seat, file);
+  const window = windowOverride(seat, resolved);
   const stamp = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, window].join(':');
-  const hit = splitHints.get(file);
+  const hit = splitHints.get(resolved);
   if (hit?.stamp === stamp) return hit.suggest;
 
-  const pressure = sessionPressure(file, window);
+  const pressure = sessionPressure(resolved, window);
   // An empty parse can mean the writer temporarily held the file. Retry on the next refresh.
   if (pressure.chars || pressure.estTokens || pressure.hasCompaction) {
     if (!hit && splitHints.size >= MAX_SPLIT_HINTS) splitHints.delete(splitHints.keys().next().value);
-    splitHints.set(file, { stamp, suggest: pressure.suggest });
+    splitHints.set(resolved, { stamp, suggest: pressure.suggest });
   }
   return pressure.suggest;
 }
@@ -2034,14 +2036,17 @@ export function expertRecords(expert, { limit = 10 } = {}) {
   const seen = new Set();
   const add = (kind, file, at) => {
     if (!file) return;
-    const abs = path.resolve(file);
-    if (seen.has(abs) || !fs.existsSync(abs)) return;
+    const candidate = path.resolve(file);
+    const abs = kind === 'session' ? resolveSessionFile(candidate) : candidate;
+    if (!abs || seen.has(abs) || (kind !== 'session' && !fs.existsSync(abs))) return;
     seen.add(abs);
     entries.push({ kind, file: abs, at: at ?? null });
   };
   const runs = expertRuns(expert, { limit });
   const held = conn().prepare('SELECT session_file, updated_at, pending_handoff FROM seats WHERE id = ?').get(expert);
-  if (held?.session_file && !runs.some((run) => run.session_file === held.session_file)) add('session', held.session_file, held.updated_at);
+  if (held?.session_file && !runs.some((run) => sameSessionFile(run.session_file, held.session_file))) {
+    add('session', held.session_file, held.updated_at);
+  }
   for (const run of runs) {
     const at = run.ended_at ?? run.started_at;
     add('session', run.session_file, at);

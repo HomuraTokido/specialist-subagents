@@ -6,10 +6,11 @@
 import path from 'node:path';
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const CODEX_ROLLOUT = new RegExp(`^rollout-.*?(${UUID})\\.jsonl(?:\\.zst)?$`);
 
 export function sessionKind(file) {
   if (!file) return null;
-  const codex = path.basename(file).match(new RegExp(`^rollout-.*?(${UUID})\\.jsonl$`));
+  const codex = path.basename(file).match(CODEX_ROLLOUT);
   if (codex) return { kind: 'codex', id: codex[1] };
   const parent = path.basename(path.dirname(file));
   if (path.basename(file) === 'chat_history.jsonl' && new RegExp(`^${UUID}$`).test(parent)) return { kind: 'grok', id: parent };

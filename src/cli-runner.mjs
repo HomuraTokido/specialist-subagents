@@ -17,7 +17,8 @@
 //   -p TASK
 //
 // A seat keeps one session file, and it tells which backend wrote it:
-//   Codex: ~/.codex/sessions/**/rollout-*-<thread id>.jsonl, resumed with `codex exec resume`
+//   Codex: under $CODEX_HOME/sessions (default ~/.codex/sessions), rollout-*-<thread id>.jsonl
+//          or its .jsonl.zst counterpart, resumed by thread ID with `codex exec resume`
 //   Grok:  ~/.grok/sessions/<cwd>/<session id>/chat_history.jsonl, resumed with `grok --resume`
 //   Claude: ~/.claude/projects/<cwd>/<session id>.jsonl, resumed with `claude -p --resume`
 //   Antigravity: ~/.gemini/antigravity-cli/brain/<conversation id>/.system_generated/logs/transcript.jsonl,
@@ -66,6 +67,7 @@ import { commandMissing, expectedRule, missingMark, soleCommand } from './expect
 import { equivalentCost } from './pricing.mjs';
 import { availableWithoutTaskWait, LEAD_TOOLS } from './lead-tools.mjs';
 import { codexTokenTotalIn, codexQuotaIn, codexQuotaText, compactFor, KINDS, loadSettings, message, normalizeLevel, planFor, readBackendHealth, readChoice, recordBackendOutcome } from './presets.mjs';
+import { isCompressedRollout, prepareSessionFile, readSessionBytes, resolveSessionFile, sameSessionFile } from './session-files.mjs';
 import { sessionKind } from './session-kind.mjs';
 import { changedFiles, changedFilesText, worktreeSnapshot } from './takeover.mjs';
 
@@ -256,7 +258,7 @@ function turnsOfLine(obj) {
 export function sessionTurns(file, onRecord = null) {
   let raw;
   try {
-    raw = fs.readFileSync(file, 'utf8');
+    raw = readSessionBytes(file).toString('utf8');
   } catch {
     return [];
   }
@@ -606,7 +608,9 @@ function codexSessionsDir() {
 function codexRollout(threadId) {
   let found = null;
   walkFiles(codexSessionsDir(), (full, name) => {
-    if (!found && name.endsWith(`${threadId}.jsonl`)) found = full;
+    if (found?.endsWith('.jsonl') || !name.includes(threadId)) return;
+    const kind = sessionKind(full);
+    if (kind?.kind === 'codex' && kind.id === threadId) found = resolveSessionFile(full) ?? found;
   });
   return found;
 }
@@ -754,6 +758,7 @@ async function runCodexBackend(backend, ctx) {
   ];
   const resumeId = ctx.previous?.kind === 'codex' ? ctx.previous.id : null;
   const zero = { input_tokens: 0, output_tokens: 0 };
+  // Capture the baseline before Codex can restore or append to the rollout.
   const before = resumeId ? codexTokenTotalIn(ctx.previousSession) : zero;
   const run = await codexExec(command, ctx.cwd, resumeId, resumeId ? ctx.resumePrompt : ctx.freshPrompt, true);
   const rollout = run.id ? codexRollout(run.id) : null;
@@ -787,9 +792,12 @@ async function runCodexBackend(backend, ctx) {
   // A closing question that failed or said nothing is "unknown", not "nothing left": null leaves the
   // seat's stored backlog alone (closing.mjs, exec.mjs).
   const closing = note.failed || !note.produced ? { expertise: '', backlog: null } : splitClosing(note.text);
-  const finalQuota = (rollout ? codexQuotaIn(rollout) : null) ?? after;
+  // Codex can change the rollout's on-disk form during the closing turn too.
+  const current = resolveSessionFile(rollout);
+  const finalRollout = run.id && (!current || isCompressedRollout(current)) ? codexRollout(run.id) : current;
+  const finalQuota = (finalRollout ? codexQuotaIn(finalRollout) : null) ?? after;
   return {
-    sessionFile: rollout,
+    sessionFile: finalRollout,
     report: run.text,
     usage: note.usage.length ? [codexUsageSince(baseline, note.usage.at(-1))] : mainUsage,
     expertise: closing.expertise,
@@ -1622,8 +1630,8 @@ async function main() {
   if (!resultPath) throw new Error(message('缺环境变量 SPECIALIST_SEAT_RESULT：结果 JSON 写哪', 'Missing SPECIALIST_SEAT_RESULT: result JSON destination is required'));
   // A fresh fork (exec.mjs, seat_start fork "fresh"): no history of any kind, whatever else is set.
   const fresh = (process.env.SPECIALIST_SEAT_FRESH ?? '').trim() === '1';
-  const sessionFileEnv = fresh ? '' : process.env.SPECIALIST_SEAT_SESSION_FILE;
-  const previousSession = sessionFileEnv && fs.existsSync(sessionFileEnv) ? sessionFileEnv : null;
+  const sessionFileEnv = process.env.SPECIALIST_SEAT_SESSION_FILE;
+  const previousSession = !fresh && sessionFileEnv ? await prepareSessionFile(sessionFileEnv) : null;
   // The hand-off document (exec.mjs names it once it writes them, L-1): named in the note when the
   // previous session's text had to be cut, so the seat knows where the whole of it is summarised.
   const handoffFile = (process.env.SPECIALIST_SEAT_HANDOFF_FILE ?? '').trim();
@@ -1631,9 +1639,9 @@ async function main() {
   // A fork gets the expert's session to read, not to continue (forkNote above): with no previous session
   // of its own, `previous` stays null, so no backend resumes anything and every one gets the note.
   const recordEnv = (process.env.SPECIALIST_SEAT_RECORD_FILE ?? '').trim();
-  const forkRecord = !fresh && !previousSession && recordEnv && fs.existsSync(recordEnv) ? recordEnv : null;
+  const forkRecord = !fresh && !previousSession && recordEnv ? await prepareSessionFile(recordEnv) : null;
   const expertiseEnv = fresh ? '' : (process.env.SPECIALIST_SEAT_EXPERTISE ?? '').trim();
-  const handoff = fresh
+  const makeHandoff = () => fresh
     ? freshNote()
     : forkRecord
       ? forkNote(forkRecord, expertiseEnv, sessionKind(forkRecord)?.kind ?? null, handoffFile)
@@ -1676,7 +1684,7 @@ async function main() {
     dispatch: opts.tools.includes('dispatch'),
     previousSession,
     previous,
-    handoff,
+    handoff: '',
     load: 'fresh',
   };
   // The directory as this run found it, so a backend stopped halfway can say what it changed (takeover.mjs).
@@ -1726,12 +1734,18 @@ async function main() {
     ctx.resumePrompt = withBackendNote(note, baseResumePrompt);
     // pi's session files are the ones sessionKind() calls 'pi'; DeepSeek is the backend that continues them.
     const resumes = ctx.previous?.kind === (backend.kind === 'deepseek' ? 'pi' : backend.kind);
-    if (plan.resumeFile && (!resumes || ctx.previousSession !== plan.resumeFile || !fs.existsSync(plan.resumeFile))) {
+    if (plan.resumeFile && (!resumes || !sameSessionFile(ctx.previousSession, plan.resumeFile) || !resolveSessionFile(plan.resumeFile))) {
       throw new Error(message('原会话已不可用，跳过自动交接', 'Original session unavailable; skipping automatic hand-off'));
     }
     // C-1: how this run's session is loaded: the backend continues the log (resumed), a fresh session is
     // given the previous log as text or the seat's expertise note (loaded), or it starts with nothing (fresh).
-    ctx.load = resumes ? 'resumed' : handoff && !fresh ? 'loaded' : 'fresh';
+    // Native resume takes the thread ID and does not need a transcript in the
+    // prompt. Build it only for a backend that will actually receive it.
+    if (!resumes && !ctx.handoff) {
+      if (failures.length && isCompressedRollout(previousSession)) await prepareSessionFile(previousSession);
+      ctx.handoff = makeHandoff();
+    }
+    ctx.load = resumes ? 'resumed' : ctx.handoff && !fresh ? 'loaded' : 'fresh';
     loadMode = ctx.load;
     if (backend.kind === 'deepseek') {
       process.stdout.write(message(`（装载方式：${ctx.load}）\n`, `(Loading mode: ${ctx.load})\n`));
@@ -1745,7 +1759,7 @@ async function main() {
     // preamble already carries the current contract and skill. The backend's note sits right after the
     // preamble, before the handoff and the task.
     const takesOver = ctx.previous && !resumes;
-    ctx.freshPrompt = [preamble, note, takesOver || !ctx.previous ? handoff : '', `任务：\n${opts.task}`].filter(Boolean).join('\n\n---\n\n');
+    ctx.freshPrompt = [preamble, note, takesOver || !ctx.previous ? ctx.handoff : '', `任务：\n${opts.task}`].filter(Boolean).join('\n\n---\n\n');
     if (failures.length) process.stdout.write(message(`（${failures.at(-1)}，改用 ${backend.kind}:${backend.model}${backend.effort ? ` 推理 ${backend.effort}` : ''}）\n`, `(${failures.at(-1)}; switching to ${backend.kind}:${backend.model}${backend.effort ? `, reasoning ${backend.effort}` : ''})\n`));
     process.stdout.write(message(`（装载方式：${ctx.load}）\n`, `(Loading mode: ${ctx.load})\n`));
     const run = { codex: runCodexBackend, grok: runGrokBackend, claude: runClaudeBackend, antigravity: runAntigravityBackend }[backend.kind];

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
+import { zstdCompressSync } from 'node:zlib';
 import { afterEach, describe, it, after, before } from 'node:test';
 import { HANDOFF_BUDGET, agyPrompt, handoffNote, sessionText } from '../src/cli-runner.mjs';
 import { CLOSING_PROMPT, handoffTurns } from '../src/closing.mjs';
@@ -451,6 +452,23 @@ describe('the result file says how the session was loaded', () => {
     assert.equal(three.load, 'loaded');
     assert.match(three.report, /zeta=6/);
     assert.match(three.stdout, /\(Loading mode: loaded\)/);
+  });
+
+  it('[C-1][C-7] another backend can read compressed Codex turns but a fresh fork cannot', async () => {
+    setup();
+    const { sessionFile } = await run({ mode: 'codex' });
+    assert.ok(sessionFile.startsWith(root + path.sep));
+    const compressed = zstdCompressSync(fs.readFileSync(sessionFile));
+    fs.writeFileSync(sessionFile + '.zst', compressed);
+    fs.renameSync(sessionFile, sessionFile + '.unavailable');
+    const loaded = await run({ mode: 'deepseek', sessionFile, task: '问：zeta' });
+    assert.equal(loaded.load, 'loaded');
+    assert.match(loaded.report, /zeta=6/);
+    const fresh = await run({ mode: 'codex', sessionFile, task: '问：zeta', fresh: true });
+    assert.equal(fresh.load, 'fresh');
+    assert.doesNotMatch(fresh.report, /zeta=6/);
+    assert.ok(!fs.existsSync(sessionFile));
+    assert.deepEqual(fs.readFileSync(sessionFile + '.zst'), compressed);
   });
 
   it('[C-1] a text that had to be cut names the hand-off document when the service gave one', async () => {

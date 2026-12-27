@@ -16,6 +16,7 @@ import { pidAlive, runtimeIdentity } from './proc.mjs';
 import { assertRoleSpecs } from './role-contract.mjs';
 import { loadRoles } from './role-config.mjs';
 import * as skillLoop from './skill-loop.mjs';
+import { resolveSessionFile, sameSessionFile } from './session-files.mjs';
 import { sessionPressure } from './session-pressure.mjs';
 import { handoffTitles, missingHandoffNote, missingHandoffSections } from './handoff-doc.mjs';
 
@@ -451,18 +452,19 @@ async function maybeWriteHandoff(result) {
   const continuation = result?.continuation;
   if (!continuation || result.state !== 'done' || result.exitCode !== 0) return;
   const row = store.seatById(result.seat);
-  if (!row || row.state !== 'done' || row.fork || row.session_file !== continuation.sessionFile) return;
+  if (!row || row.state !== 'done' || row.fork || !sameSessionFile(row.session_file, continuation.sessionFile)) return;
   store.rememberWindow(row.id, row.session_file, continuation.backend.context_tokens);
   const node = 'context-80';
   if (store.handoffNodeDone({ seat: row.id, node })) return;
-  if (!fs.existsSync(row.session_file)) return;
-  const pressure = sessionPressure(row.session_file, continuation.backend.context_tokens);
+  const sessionFile = resolveSessionFile(row.session_file);
+  if (!sessionFile) return;
+  const pressure = sessionPressure(sessionFile, continuation.backend.context_tokens);
   if (!pressure.handoffDue) return;
   // Some CLIs report the resolved model in the session rather than stdout.
   const backend = pressure.lastModel
     ? { ...continuation.backend, model: pressure.lastModel } : continuation.backend;
   const written = await dispatchHandoffRun({
-    role: row.role, seat: row.id, continuation: { ...continuation, backend },
+    role: row.role, seat: row.id, continuation: { ...continuation, backend, sessionFile },
     prompt: `（服务消息，不是新任务）写交接：请把当前进展写成交接文档，四节标题依次是 ${handoffTitles()}。`,
   });
   if (!written.ok) throw new Error(written.error);

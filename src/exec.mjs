@@ -18,6 +18,7 @@ import { killTree, pidAlive, runtimeIdentity, workerStart } from './proc.mjs';
 import { contractChanged, contractEventText, contractNoticeText, runContract } from './run-contract.mjs';
 import { KINDS, message } from './presets.mjs';
 import { runSkill, skillEventText, skillNoticeText, skillSegmentText } from './skill-loop.mjs';
+import { prepareSessionFile, sameSessionFile } from './session-files.mjs';
 import { sessionKind } from './session-kind.mjs';
 import { sessionPressure } from './session-pressure.mjs';
 
@@ -1267,6 +1268,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
 
     let seenNow = null;
     let sessionFile = null;
+    let previousFile = null;
     let changeNote = '';
     // K-4: conflicts the pull before the run handed to this seat, and what it is told about them.
     let syncPending = null;
@@ -1462,8 +1464,8 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
       // Reject a backend that silently started a different session. Keep
       // the seat's previous session and leave the hand-off eligible to retry.
       if (plan?.resumeFile && !killed()) {
-        const sameSession = report?.sessionFile === plan.resumeFile && report.load === 'resumed';
-        const observed = sameSession && sessionPressure(plan.resumeFile).lastModel;
+        const sameSession = sameSessionFile(report?.sessionFile, plan.resumeFile) && report.load === 'resumed';
+        const observed = sameSession && sessionPressure(report.sessionFile).lastModel;
         const changed = model => model && model !== plan.chain[0].model;
         if (!sameSession || changed(observed) || changed(report.actualModel)) {
           if (report) report.sessionFile = null;
@@ -1661,14 +1663,15 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
             if (syncPending) syncNote = conflictNote(syncPending);
           }
           seenNow = workDir.named && !workDir.domain ? await dirState(workDir.dir) : null;
+          previousFile = !freshFork && previous?.session_file ? await prepareSessionFile(previous.session_file) : null;
           if (freshFork) {
             recordQuietly(seat, 'session', message(
               `不带上下文的分身：新开一个会话，不续专家 ${expertId} 的会话，也不给它专家的记录、交接、专长说明和未完成清单；跑完记录归入专家，专家下一单仍续它自己的会话`,
               `Fresh fork: new clean session without ${expertId}'s session, records, hand-off, expertise, or backlog; findings file back to ${expertId}`,
             ));
-          } else if (opened.reused && previous?.session_file && fs.existsSync(previous.session_file)) {
-            const forkCopy = opened.fork ? forkSessionCopy(previous.session_file, path.join(SESSION_DIR, seat)) : null;
-            sessionFile = opened.fork ? forkCopy : previous.session_file;
+          } else if (opened.reused && previousFile) {
+            const forkCopy = opened.fork ? forkSessionCopy(previousFile, path.join(SESSION_DIR, seat)) : null;
+            sessionFile = opened.fork ? forkCopy : previousFile;
             if (!workDir.domain) {
               const change = await dirChange(workDir.dir, previous.dir_state, seenNow, path.join(seatDir, 'changes.txt'));
               changeNote = change.note;
@@ -2009,7 +2012,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
               SPECIALIST_SEAT_HANDOFF_FILE: handoffFile,
               // A fork of a session no copy can serve (Codex, Claude, Grok): the expert's session file, to
               // read as records. Not a session to continue.
-              SPECIALIST_SEAT_RECORD_FILE: opened.fork && !sessionFile ? previous?.session_file ?? '' : '',
+              SPECIALIST_SEAT_RECORD_FILE: opened.fork && !sessionFile ? previousFile ?? '' : '',
               // What this expert said it knows last time. A runner that cannot continue the old session
               // (codex-runner switching between Codex and DeepSeek) hands it to the fresh one.
               SPECIALIST_SEAT_EXPERTISE: writingHandoff ? '' : previous?.expertise ?? '',
