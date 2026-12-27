@@ -458,7 +458,9 @@ describe('the result file says how the session was loaded', () => {
     setup();
     const { sessionFile } = await run({ mode: 'codex' });
     assert.ok(sessionFile.startsWith(root + path.sep));
-    const compressed = zstdCompressSync(fs.readFileSync(sessionFile));
+    // Metadata can fill the raw byte tail without displacing any conversation.
+    const event = JSON.stringify({ type: 'event_msg', payload: { type: 'ignored', text: 'x'.repeat(4096) } }) + '\n';
+    const compressed = zstdCompressSync(fs.readFileSync(sessionFile, 'utf8') + event.repeat(2048));
     fs.writeFileSync(sessionFile + '.zst', compressed);
     fs.renameSync(sessionFile, sessionFile + '.unavailable');
     const loaded = await run({ mode: 'deepseek', sessionFile, task: '问：zeta' });

@@ -125,6 +125,13 @@ describe('compressed Codex sessions', () => {
     return { second, call: calls[0] };
   }
 
+  async function readPlainPressure(file, jsonl) {
+    const dir = fs.mkdtempSync(path.join(scratch, 'plain-pressure-'));
+    const reference = path.join(dir, path.basename(file));
+    fs.writeFileSync(reference, jsonl);
+    return (await readSessionPressure(reference)).pressure;
+  }
+
   it('[C-1][C-5] resumes the original Codex thread from its compressed rollout', async () => {
     const { cwd, first, plain, compressed, bytes, uuid } = await seedSession('valid', zstdCompressSync);
     const { second, call } = await askColour(cwd);
@@ -205,7 +212,8 @@ describe('compressed Codex sessions', () => {
 
   it('[L-4][C-1] the wall and roster refresh split hints from a large compressed Codex rollout', async () => {
     const padding = JSON.stringify({ type: 'ignored', text: 'x'.repeat(4096) }) + '\n';
-    function archive(original, tokens, lines) {
+    function rollout(original, tokens, lines, compacted = false) {
+      const marker = compacted ? '{"type":"compacted"}\n' : '';
       const tail = [
         { type: 'turn_context', payload: { model: 'fixture-model' } },
         { type: 'event_msg', payload: {
@@ -214,13 +222,13 @@ describe('compressed Codex sessions', () => {
         } },
       ].map((record) => JSON.stringify(record)).join('\n');
       // Preserve the real session_meta header and put current pressure past 8 MiB.
-      return zstdCompressSync(original.toString('utf8') + padding.repeat(lines) + tail + '\n');
+      return original.toString('utf8') + marker + padding.repeat(lines) + tail + '\n';
     }
 
     let original;
     const { first, plain, compressed, bytes, uuid } = await seedSession('split-hint', (content) => {
       original = content;
-      return archive(content, 810, 2048);
+      return zstdCompressSync(rollout(content, 810, 2048));
     });
     const compact = '/seats?view=compact&role=coder';
     const oldTime = new Date(Date.now() - 60_000);
@@ -256,7 +264,23 @@ describe('compressed Codex sessions', () => {
     assert.equal(high.pressure.lastModel, 'fixture-model');
     expectArchiveIntact(bytes, highMtime);
 
-    const reduced = archive(original, 200, 2560);
+    const compactedJsonl = rollout(original, 200, 2304, true);
+    const compacted = zstdCompressSync(compactedJsonl);
+    fs.writeFileSync(compressed, compacted);
+    const compactedMtime = fs.statSync(compressed).mtimeMs;
+    await expectHint('/wall', true);
+    await expectHint(compact, true);
+    const archived = await readSessionPressure(plain);
+    const reference = await readPlainPressure(plain, compactedJsonl);
+    assert.equal(archived.source, compressed);
+    assert.deepEqual(archived.pressure, reference);
+    assert.equal(archived.pressure.estTokens, 200);
+    assert.equal(archived.pressure.context, 1000);
+    assert.equal(archived.pressure.hasCompaction, true);
+    assert.equal(archived.pressure.handoffDue, false);
+    expectArchiveIntact(compacted, compactedMtime);
+
+    const reduced = zstdCompressSync(rollout(original, 200, 2560));
     assert.notEqual(reduced.length, bytes.length, 'rewriting changes the archive size');
     fs.writeFileSync(compressed, reduced);
     const lowMtime = fs.statSync(compressed).mtimeMs;
@@ -329,13 +353,29 @@ describe('compressed Codex sessions', () => {
     const padding = JSON.stringify({ type: 'ignored', text: 'x'.repeat(32768) }) + '\n';
     const usage = { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 4242, output_tokens: 5 } } } };
     const header = JSON.stringify({ type: 'session_meta', payload: { id: sessionKind(file).id } }) + '\n';
-    fs.writeFileSync(file + '.zst', zstdCompressSync(header + padding.repeat(265) +
-      '{"role":"user","text":"last question"}\n' + JSON.stringify(usage) + '\n'));
+    // The latest request's pressure is recorded before the padding. The tail carries the cumulative baseline.
+    const early = [
+      { type: 'turn_context', payload: { model: 'early-model' } },
+      { type: 'event_msg', payload: {
+        type: 'token_count',
+        info: { model_context_window: 1000, last_token_usage: { total_tokens: 810 } },
+      } },
+    ].map((record) => JSON.stringify(record)).join('\n') + '\n';
+    const earlier = JSON.stringify({ role: 'assistant', text: '以前的记录'.repeat(5000) }) + '\n';
+    const jsonl = header + early + earlier + padding.repeat(265) +
+      '{"role":"user","text":"last question"}\n' + JSON.stringify(usage);
+    fs.writeFileSync(file + '.zst', zstdCompressSync(jsonl));
     assert.equal(await prepareSessionFile(file), file + '.zst');
     assert.equal(codexTokenTotalIn(file)?.input_tokens, 4242);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(await prepareSessionFile(file), file + '.zst');
     assert.match(handoffNote(file, '', 'codex'), /last question/);
+    const archived = await readSessionPressure(file);
+    const reference = await readPlainPressure(file, jsonl);
+    assert.equal(archived.source, file + '.zst');
+    assert.deepEqual(archived.pressure, reference);
+    assert.equal(archived.pressure.lastModel, 'early-model');
+    assert.equal(archived.pressure.handoffDue, true);
     assert.ok(!fs.existsSync(file));
   });
 

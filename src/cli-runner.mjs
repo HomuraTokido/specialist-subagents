@@ -220,7 +220,7 @@ function antigravityTurns(obj) {
 //   pi:             { type:'message', message:{ role:'user'|'assistant'|'toolResult', content:[{type:'text', text}] } }
 //                   { type:'compaction', summary }
 //   Antigravity:    { step_index, source:'USER_EXPLICIT'|'MODEL'|'SYSTEM', type:'USER_INPUT'|'PLANNER_RESPONSE'|…, content }
-function turnsOfLine(obj) {
+export function turnsOfLine(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
   if (typeof obj.step_index === 'number' && typeof obj.source === 'string' && typeof obj.type === 'string') return antigravityTurns(obj);
   if (['event_msg', 'turn_context', 'session_meta', 'session', 'compacted'].includes(obj.type)) return [];
@@ -271,8 +271,9 @@ export function sessionTurns(file, onRecord = null) {
     } catch {
       continue;
     }
-    onRecord?.(obj);
-    turns.push(...turnsOfLine(obj));
+    const current = turnsOfLine(obj);
+    onRecord?.(obj, current);
+    turns.push(...current);
   }
   return turns;
 }
@@ -282,6 +283,28 @@ export function sessionTurns(file, onRecord = null) {
 const turnChars = (turn) => TURN_LABELS[turn.role].length + 2 + turn.text.length;
 export function sessionChars(turns) {
   return turns.reduce((size, turn, i) => size + (i ? 2 : 0) + turnChars(turn), 0);
+}
+
+// Count the full conversation but keep just the turns that can reach a new
+// backend. A long suffix of Codex events may contain no conversation at all.
+async function archivedHistory(file) {
+  if (!isCompressedRollout(sessionFileOnDisk(file))) return null;
+  const turns = [];
+  let total = 0, retained = 0;
+  const source = await prepareSessionFile(file, {
+    onRecord(record) {
+      for (const turn of turnsOfLine(record)) {
+        total += (total ? 2 : 0) + turnChars(turn);
+        if (turn.text.length > HANDOFF_BUDGET) turn.text = turn.text.slice(-HANDOFF_BUDGET);
+        retained += (turns.length ? 2 : 0) + turnChars(turn);
+        turns.push(turn);
+        while (turns.length > 1 && retained > HANDOFF_BUDGET) {
+          retained -= turnChars(turns.shift()) + 2;
+        }
+      }
+    },
+  });
+  return isCompressedRollout(source) ? { turns, total } : null;
 }
 
 // When the rollout cannot carry the whole history, spend part of the
@@ -297,12 +320,12 @@ function savedSummary(file, budget) {
 // Log format is detected by shape. Only Antigravity adds a read-only reminder after the task.
 // Over `budget` characters the newest turns that fit are kept, and a first line says how much of the
 // start is not there and where it is (the file, and the hand-off document when there is one).
-export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile = '' } = {}) {
-  const turns = sessionTurns(file);
+export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile = '', history } = {}) {
+  const turns = history?.turns ?? sessionTurns(file);
   if (!turns.length) return savedSummary(handoffFile, budget);
   // Select the original suffix first. Filling freed space with older turns can
   // cost more and remove the only copy of a task at the cutoff.
-  const total = sessionChars(turns);
+  const total = history?.total ?? sessionChars(turns);
   let summary = total > budget ? savedSummary(handoffFile, budget) : '';
   if (summary.length + 64 > budget) summary = '';
   if (summary) budget -= summary.length + 2;
@@ -332,7 +355,7 @@ export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile =
     text = handoffTurns(matching)
       .map((turn) => `【${TURN_LABELS[turn.role]}】${turn.original ?? turn.text}`).join('\n\n');
   }
-  if (!start) return text;
+  if (!start && total === used) return text;
   if (summary) text = summary + '\n\n' + text;
   const left = total - used;
   const where = `完整原文在 ${file}${handoffFile ? `，交接文档在 ${handoffFile}` : ''}`;
@@ -348,8 +371,8 @@ export function sessionText(file, kind, { budget = HANDOFF_BUDGET, handoffFile =
 // 2026-10-11 (C-1): with a previous session file, the note carries that session's conversation as text
 // (sessionText) instead of only its path. A file that gives no text (a format this does not read) falls
 // back to the old note, the path to read it by.
-export function handoffNote(previousSession, expertise, kind = null, handoffFile = '') {
-  const text = previousSession ? sessionText(previousSession, kind, { handoffFile }) : savedSummary(handoffFile, HANDOFF_BUDGET);
+export function handoffNote(previousSession, expertise, kind = null, handoffFile = '', history = null) {
+  const text = previousSession ? sessionText(previousSession, kind, { handoffFile, history }) : savedSummary(handoffFile, HANDOFF_BUDGET);
   if (!previousSession && !text && !expertise) return '';
   if (!previousSession && text) return [text, expertise].filter(Boolean).join('\n\n');
   if (previousSession && text) {
@@ -371,8 +394,8 @@ export function handoffNote(previousSession, expertise, kind = null, handoffFile
 // so it is never continued here, only read. The fork starts a fresh session handed that log as text, the
 // same loading C-1 does across backends (2026-10-11: without it a Codex, Claude or Grok fork started from
 // nothing and counted as a blank start).
-export function forkNote(recordFile, expertise, kind = null, handoffFile = '') {
-  const text = recordFile ? sessionText(recordFile, kind, { handoffFile }) : '';
+export function forkNote(recordFile, expertise, kind = null, handoffFile = '', history = null) {
+  const text = recordFile ? sessionText(recordFile, kind, { handoffFile, history }) : '';
   const lines = ['（服务消息）你是这个对象常驻专家的分身：专家本人正在跑另一单，这一单由你并行接手，跑完后你的记录会归回专家。'];
   if (text) lines.push(`下面是专家到目前为止的会话记录（原文在 ${recordFile}），就当是你自己读过、说过的：\n\n${text}`);
   else if (recordFile) lines.push(`专家的会话记录在 ${recordFile}，需要时可以读。`);
@@ -1647,11 +1670,13 @@ async function main() {
   const recordEnv = (process.env.SPECIALIST_SEAT_RECORD_FILE ?? '').trim();
   const forkRecord = !fresh && !previousSession && recordEnv ? await prepareSessionFile(recordEnv) : null;
   const expertiseEnv = fresh ? '' : (process.env.SPECIALIST_SEAT_EXPERTISE ?? '').trim();
-  const makeHandoff = () => fresh
-    ? freshNote()
-    : forkRecord
-      ? forkNote(forkRecord, expertiseEnv, sessionKind(forkRecord)?.kind ?? null, handoffFile)
-      : handoffNote(previousSession, expertiseEnv, previous?.kind ?? null, handoffFile);
+  const makeHandoff = async () => {
+    if (fresh) return freshNote();
+    const history = await archivedHistory(forkRecord ?? previousSession);
+    return forkRecord
+      ? forkNote(forkRecord, expertiseEnv, sessionKind(forkRecord)?.kind ?? null, handoffFile, history)
+      : handoffNote(previousSession, expertiseEnv, previous?.kind ?? null, handoffFile, history);
+  };
   const preamble = opts.appendSystemPrompt.map(resolveSegment).filter((s) => s.trim()).join('\n\n');
   // A file the service wrote, the contract notice and the skill notice already in that order; a
   // missing or unreadable one means no notice, never a failed run. SPECIALIST_SEAT_SKILL_NOTICE is the
@@ -1748,8 +1773,7 @@ async function main() {
     // Native resume takes the thread ID and does not need a transcript in the
     // prompt. Build it only for a backend that will actually receive it.
     if (!resumes && !ctx.handoff) {
-      if (failures.length && isCompressedRollout(previousSession)) await prepareSessionFile(previousSession);
-      ctx.handoff = makeHandoff();
+      ctx.handoff = await makeHandoff();
     }
     ctx.load = resumes ? 'resumed' : ctx.handoff && !fresh ? 'loaded' : 'fresh';
     loadMode = ctx.load;

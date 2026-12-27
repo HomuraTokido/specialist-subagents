@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { StringDecoder } from 'node:string_decoder';
 import zlib from 'node:zlib';
 import { sessionKind } from './session-kind.mjs';
 
@@ -99,35 +100,58 @@ export function sessionFileOnDisk(file) {
   return regularFile(plain) ?? regularFile(plain + '.zst') ?? regularFile(plain);
 }
 
-function resolve(file, { allowStream = false, checkOnly = true } = {}) {
+function resolve(file, { allowStream = false, checkOnly = true, onRecord } = {}) {
   const compressed = sessionFileOnDisk(file);
   if (!isCompressedRollout(compressed)) return compressed;
   const plain = plainPath(compressed);
-  try {
-    // A prior existence check can be cached longer than the decoded bytes.
-    // Selected runs must refresh those bytes after e.g. an async fallback.
-    compressedBytes(compressed, checkOnly);
-    return regularFile(plain) ?? compressed;
-  } catch (error) {
-    if (allowStream && (error instanceof StreamingRequired || error.code === 'ERR_BUFFER_TOO_LARGE')) {
-      return streamRollout(compressed).then(() => regularFile(plain) ?? compressed, () => regularFile(plain));
+  // A full scan must visit the prefix even when a prior reader cached the tail.
+  if (!onRecord) {
+    try {
+      compressedBytes(compressed, checkOnly);
+      return regularFile(plain) ?? compressed;
+    } catch (error) {
+      if (!allowStream || !(error instanceof StreamingRequired || error.code === 'ERR_BUFFER_TOO_LARGE')) {
+        return regularFile(plain);
+      }
     }
-    // Codex may have restored the plain file between the two lookups.
-    return regularFile(plain);
   }
+  // Codex may have restored the plain file while we were reading.
+  return streamRollout(compressed, onRecord).then(() => regularFile(plain) ?? compressed, () => regularFile(plain));
 }
 
 export const resolveSessionFile = file => resolve(file);
 // A list of paths needs verified identities, not a fresh copy of every decoded tail.
-export const prepareSessionFile = async (file, { pathOnly = false } = {}) =>
-  resolve(file, { allowStream: true, checkOnly: pathOnly });
+export const prepareSessionFile = async (file, { pathOnly = false, onRecord } = {}) =>
+  resolve(file, { allowStream: true, checkOnly: pathOnly, onRecord });
 
-async function streamRollout(file) {
+// The pressure estimate needs the whole timeline, not just the hand-off text.
+// Decode across UTF-8 boundaries and keep only the unfinished JSONL record.
+function recordReader(onRecord) {
+  const decoder = new StringDecoder('utf8');
+  const pending = [];
+  return (chunk) => {
+    const lines = (chunk ? decoder.write(chunk) : decoder.end() + '\n').split('\n');
+    const suffix = lines.pop();
+    for (const fragment of lines) {
+      // Join a multi-chunk record only once, after reaching its newline.
+      const line = pending.length ? pending.join('') + fragment : fragment;
+      pending.length = 0;
+      if (!line.trim()) continue;
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      onRecord(record);
+    }
+    if (suffix) pending.push(suffix);
+  };
+}
+
+async function streamRollout(file, onRecord) {
   const { key, size } = fileStamp(file);
   const input = fs.createReadStream(file);
   const decoder = zlib.createZstdDecompress();
   let header;
   input.once('data', chunk => { header = chunk.subarray(0, 18); });
+  const visit = onRecord && recordReader(onRecord);
   const chunks = [];
   let total = 0, retained = 0, checked = false;
   await pipeline(input, decoder, async decoded => {
@@ -143,7 +167,9 @@ async function streamRollout(file) {
         if (!checked) throw new Error('Missing Codex rollout header');
         retained -= chunks.shift().length;
       }
+      visit?.(chunk);
     }
+    visit?.();
   });
   const expected = contentLength(header);
   if (!checked || decoder.bytesWritten !== size || (expected !== null && expected !== total) || fileStamp(file).key !== key) {
