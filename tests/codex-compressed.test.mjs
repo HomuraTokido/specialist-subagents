@@ -30,6 +30,7 @@ describe('compressed Codex sessions', () => {
     service = await startService({
       env: {
         SPECIALIST_CODEX_JS: FAKE_CODEX_BRAIN,
+        FAKE_CODEX_ARCHIVE_ON_CLOSE: path.join(fs.realpathSync(scratch), 'archive-on-close'),
         FAKE_WORLD: world,
         FAKE_BRAIN_LOG: '',
         FAKE_CLOSING_CONTEXT_BREAK_FILE: '',
@@ -142,6 +143,51 @@ describe('compressed Codex sessions', () => {
     assert.equal(saved.session_file, plain);
     // The fake emits a cumulative counter. The pre-compression turns are not billed again.
     assert.match(second.usage, /input 1600 tokens \(cache hit 400\), output 100 tokens/);
+  });
+
+  it('[C-5] lists a large archived Codex rollout from an earlier run alongside the current session', async () => {
+    const padding = JSON.stringify({ type: 'ignored', text: 'x'.repeat(4096) }) + '\n';
+    const { cwd, first, plain, compressed, bytes, uuid } = await seedSession('archived-record', (content) =>
+      zstdCompressSync(content.toString('utf8') + padding.repeat(2048)));
+
+    const currentId = '01234567-89ab-4def-8123-456789abcdef';
+    const current = path.join(path.dirname(plain), path.basename(plain).replace(uuid, currentId));
+    const records = [
+      { type: 'session_meta', payload: { id: currentId } },
+      { role: 'user', text: 'Current session' },
+    ];
+    fs.writeFileSync(current, records.map((record) => JSON.stringify(record)).join('\n') + '\n', { flag: 'wx' });
+    // Keep the archive on the earlier run only, so preparing the active session cannot warm it.
+    const db = new DatabaseSync(service.env.SPECIALIST_SUBAGENTS_DB);
+    try {
+      db.exec('PRAGMA busy_timeout = 5000');
+      const updated = db.prepare('UPDATE seats SET session_file = ? WHERE id = ?').run(current, first.seat);
+      assert.equal(updated.changes, 1);
+    } finally {
+      db.close();
+    }
+    assert.equal(savedRun(first).session_file, plain);
+
+    const mark = mainCalls().length;
+    const next = await runToExit(cwd, '检查会话记录清单');
+    assert.equal(next.seat, first.seat);
+    const calls = mainCalls().slice(mark);
+    assert.equal(calls.length, 1);
+    const { prompt } = calls[0];
+    const archived = prompt.split('\n').filter((line) => listsRecord(line, '会话记录', compressed));
+    assert.equal(archived.length, 1, 'the historical archive appears exactly once in the record list');
+    assert.ok(listsRecord(prompt, '会话记录', current), 'the record list includes the current session');
+    assert.deepEqual(fs.readFileSync(compressed), bytes, 'listing leaves the archive unchanged');
+    assert.ok(!fs.existsSync(plain), 'listing does not restore the old rollout');
+  });
+
+  it('[C-1] retains the session if Codex creates a large archive during the closing turn', async () => {
+    const cwd = path.join(scratch, 'archive-on-close');
+    fs.mkdirSync(cwd);
+    const first = await runToExit(cwd, '检查收尾记录');
+    assert.match(first.session ?? '', /\.jsonl\.zst$/);
+    assert.ok(fs.statSync(first.session).isFile());
+    assert.equal(savedRun(first).session_file, first.session);
   });
 
   it('[C-1] falls back to the saved report when the compressed Codex rollout is corrupt', async () => {

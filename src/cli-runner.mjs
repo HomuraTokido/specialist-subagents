@@ -67,7 +67,7 @@ import { commandMissing, expectedRule, missingMark, soleCommand } from './expect
 import { equivalentCost } from './pricing.mjs';
 import { availableWithoutTaskWait, LEAD_TOOLS } from './lead-tools.mjs';
 import { codexTokenTotalIn, codexQuotaIn, codexQuotaText, compactFor, KINDS, loadSettings, message, normalizeLevel, planFor, readBackendHealth, readChoice, recordBackendOutcome } from './presets.mjs';
-import { isCompressedRollout, prepareSessionFile, readSessionBytes, resolveSessionFile, sameSessionFile } from './session-files.mjs';
+import { isCompressedRollout, prepareSessionFile, readSessionBytes, sameSessionFile, sessionFileOnDisk } from './session-files.mjs';
 import { sessionKind } from './session-kind.mjs';
 import { changedFiles, changedFilesText, worktreeSnapshot } from './takeover.mjs';
 
@@ -605,14 +605,20 @@ function codexSessionsDir() {
   return path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
 }
 
-function codexRollout(threadId) {
-  let found = null;
+async function codexRollout(threadId) {
+  const plain = [], archives = [];
   walkFiles(codexSessionsDir(), (full, name) => {
-    if (found?.endsWith('.jsonl') || !name.includes(threadId)) return;
+    if (!name.includes(threadId)) return;
     const kind = sessionKind(full);
-    if (kind?.kind === 'codex' && kind.id === threadId) found = resolveSessionFile(full) ?? found;
+    if (kind?.kind !== 'codex' || kind.id !== threadId) return;
+    (isCompressedRollout(full) ? archives : plain).push(full);
   });
-  return found;
+  // The CLI can archive the current rollout before returning, including at close.
+  for (const file of [...plain, ...archives]) {
+    const found = await prepareSessionFile(file);
+    if (found) return found;
+  }
+  return null;
 }
 
 // A command Codex's Windows sandbox never started. On 2026-10-22, with the Codex desktop app open,
@@ -759,9 +765,9 @@ async function runCodexBackend(backend, ctx) {
   const resumeId = ctx.previous?.kind === 'codex' ? ctx.previous.id : null;
   const zero = { input_tokens: 0, output_tokens: 0 };
   // Capture the baseline before Codex can restore or append to the rollout.
-  const before = resumeId ? codexTokenTotalIn(ctx.previousSession) : zero;
+  const before = resumeId ? codexTokenTotalIn(await prepareSessionFile(ctx.previousSession)) : zero;
   const run = await codexExec(command, ctx.cwd, resumeId, resumeId ? ctx.resumePrompt : ctx.freshPrompt, true);
-  const rollout = run.id ? codexRollout(run.id) : null;
+  const rollout = run.id ? await codexRollout(run.id) : null;
   const baseline = resumeId && run.id && run.id !== resumeId ? zero : before;
   const mainTotal = run.usage.at(-1) ?? (rollout && codexTokenTotalIn(rollout));
   const mainUsage = [codexUsageSince(baseline, mainTotal)];
@@ -793,8 +799,8 @@ async function runCodexBackend(backend, ctx) {
   // seat's stored backlog alone (closing.mjs, exec.mjs).
   const closing = note.failed || !note.produced ? { expertise: '', backlog: null } : splitClosing(note.text);
   // Codex can change the rollout's on-disk form during the closing turn too.
-  const current = resolveSessionFile(rollout);
-  const finalRollout = run.id && (!current || isCompressedRollout(current)) ? codexRollout(run.id) : current;
+  const current = sessionFileOnDisk(rollout);
+  const finalRollout = run.id && (!current || isCompressedRollout(current)) ? await codexRollout(run.id) : current;
   const finalQuota = (finalRollout ? codexQuotaIn(finalRollout) : null) ?? after;
   return {
     sessionFile: finalRollout,
@@ -1734,7 +1740,7 @@ async function main() {
     ctx.resumePrompt = withBackendNote(note, baseResumePrompt);
     // pi's session files are the ones sessionKind() calls 'pi'; DeepSeek is the backend that continues them.
     const resumes = ctx.previous?.kind === (backend.kind === 'deepseek' ? 'pi' : backend.kind);
-    if (plan.resumeFile && (!resumes || !sameSessionFile(ctx.previousSession, plan.resumeFile) || !resolveSessionFile(plan.resumeFile))) {
+    if (plan.resumeFile && (!resumes || !sameSessionFile(ctx.previousSession, plan.resumeFile) || !(await prepareSessionFile(plan.resumeFile, { pathOnly: true })))) {
       throw new Error(message('原会话已不可用，跳过自动交接', 'Original session unavailable; skipping automatic hand-off'));
     }
     // C-1: how this run's session is loaded: the backend continues the log (resumed), a fresh session is

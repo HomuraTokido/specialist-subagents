@@ -312,7 +312,7 @@ function handoffMaterials(seat, previous, records) {
 // starts with the hand-off document written by the expert it was merged from / split off, plus that
 // expert's raw record paths. Built once at this run's start, then the marker is cleared
 // (store.takePendingHandoff), so it is attached exactly once.
-function pendingHandoffNote(marker) {
+async function pendingHandoffNote(marker) {
   if (!marker || !marker.file) return '';
   let body = '';
   try { body = fs.readFileSync(marker.file, 'utf8').trim(); } catch { body = ''; }
@@ -320,7 +320,7 @@ function pendingHandoffNote(marker) {
   if (body) parts.push(body);
   if (marker.from) {
     try {
-      const records = store.expertRecords(marker.from);
+      const records = await store.expertRecords(marker.from);
       const paths = [...new Set(records.entries.filter((e) => e.kind === 'session' || e.kind === 'report').map((e) => e.file))];
       if (paths.length) parts.push(`它当时读过的原始记录（需要时自己翻）：\n${paths.map((file) => `- ${file}`).join('\n')}`);
     } catch { /* the record list is best effort */ }
@@ -1711,7 +1711,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           }
           // C-5: where the expert's raw records are, written in front of everything else in the task. Read
           // before this run's own row exists, so the newest-ten window holds finished runs only.
-          const records = freshFork ? { entries: [], handoff: '' } : store.expertRecords(expertId);
+          const records = freshFork ? { entries: [], handoff: '' } : await store.expertRecords(expertId);
           recordsNote = writingHandoff ? handoffMaterials(seat, previous, records) : recordsNoteFor(records);
           handoffFile = records.handoff ?? '';
           // C-6: the run's row, with the load the service expects; the runner's report corrects it at the end.
@@ -1921,7 +1921,7 @@ export function runPost({ role, task, writingHandoff = false, owner = null, pare
           try {
             const marker = writingHandoff ? null : store.takePendingHandoff(seat);
             if (marker) {
-              handoffNoteBlock = pendingHandoffNote(marker);
+              handoffNoteBlock = await pendingHandoffNote(marker);
               recordQuietly(seat, 'handoff', message(
                 `本单任务前面附了来自 ${marker.from ?? '?'} 的交接文档（${marker.file}）`,
                 `Prepended hand-off document from ${marker.from ?? '?'} (${marker.file})`,

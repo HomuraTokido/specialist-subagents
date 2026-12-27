@@ -14,7 +14,7 @@ import { equivalentCost } from './pricing.mjs';
 import { pidAlive } from './proc.mjs';
 import { expectedRule } from './expected-traces.mjs';
 import { language, message } from './presets.mjs';
-import { isCompressedRollout, resolveSessionFile, sameSessionFile, sessionFileOnDisk } from './session-files.mjs';
+import { isCompressedRollout, prepareSessionFile, sameSessionFile, sessionFileOnDisk } from './session-files.mjs';
 import { contextTokensFor, readSessionPressure, sessionPressure } from './session-pressure.mjs';
 import { callerLabel } from './role-contract.mjs';
 
@@ -2058,25 +2058,32 @@ function peerHandoffs(expert, limit = 5) {
 // under its newest run), the session the seat row still names (a ledger from before the runs table has no
 // run rows for it), and the hand-off documents, newest first. Missing files are left out: a path the
 // expert cannot open is worse than no path. `handoff` is the newest own recovery summary, or ''.
-export function expertRecords(expert, { limit = 10 } = {}) {
+export async function expertRecords(expert, { limit = 10 } = {}) {
   const entries = [];
   const seen = new Set();
   const add = (kind, file, at) => {
     if (!file) return;
-    const candidate = path.resolve(file);
-    const abs = kind === 'session' ? resolveSessionFile(candidate) : candidate;
-    if (!abs || seen.has(abs) || (kind !== 'session' && !fs.existsSync(abs))) return;
+    const abs = path.resolve(file);
+    if (seen.has(abs) || !fs.existsSync(abs)) return;
     seen.add(abs);
     entries.push({ kind, file: abs, at: at ?? null });
+  };
+  // Earlier runs can name a different rollout than the active one. Validate each
+  // distinct path once, sequentially, so several large archives never inflate at once.
+  const attempted = new Set();
+  const addSession = async (file, at) => {
+    if (!file || attempted.has(file)) return;
+    attempted.add(file);
+    add('session', await prepareSessionFile(path.resolve(file), { pathOnly: true }), at);
   };
   const runs = expertRuns(expert, { limit });
   const held = conn().prepare('SELECT session_file, updated_at, pending_handoff FROM seats WHERE id = ?').get(expert);
   if (held?.session_file && !runs.some((run) => sameSessionFile(run.session_file, held.session_file))) {
-    add('session', held.session_file, held.updated_at);
+    await addSession(held.session_file, held.updated_at);
   }
   for (const run of runs) {
     const at = run.ended_at ?? run.started_at;
-    add('session', run.session_file, at);
+    await addSession(run.session_file, at);
     add('report', run.report_file, at);
   }
   let handoffs = [];

@@ -99,14 +99,14 @@ export function sessionFileOnDisk(file) {
   return regularFile(plain) ?? regularFile(plain + '.zst') ?? regularFile(plain);
 }
 
-function resolve(file, allowStream) {
+function resolve(file, { allowStream = false, checkOnly = true } = {}) {
   const compressed = sessionFileOnDisk(file);
   if (!isCompressedRollout(compressed)) return compressed;
   const plain = plainPath(compressed);
   try {
     // A prior existence check can be cached longer than the decoded bytes.
     // Selected runs must refresh those bytes after e.g. an async fallback.
-    compressedBytes(compressed, !allowStream);
+    compressedBytes(compressed, checkOnly);
     return regularFile(plain) ?? compressed;
   } catch (error) {
     if (allowStream && (error instanceof StreamingRequired || error.code === 'ERR_BUFFER_TOO_LARGE')) {
@@ -117,8 +117,10 @@ function resolve(file, allowStream) {
   }
 }
 
-export const resolveSessionFile = file => resolve(file, false);
-export const prepareSessionFile = async file => resolve(file, true);
+export const resolveSessionFile = file => resolve(file);
+// A list of paths needs verified identities, not a fresh copy of every decoded tail.
+export const prepareSessionFile = async (file, { pathOnly = false } = {}) =>
+  resolve(file, { allowStream: true, checkOnly: pathOnly });
 
 async function streamRollout(file) {
   const { key, size } = fileStamp(file);
