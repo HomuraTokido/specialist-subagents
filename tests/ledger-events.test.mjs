@@ -279,6 +279,171 @@ it('[L-2][H-4] retire only abandoned seats and keep dormant experts addressable'
   } finally { ctx.cleanup(); }
 });
 
+describe('expert record recovery', () => {
+  async function history(t) {
+    const ctx = await loadStore();
+    t.after(() => ctx.cleanup());
+    const cwd = path.dirname(ctx.file);
+    const { seat } = ctx.store.openSeat({ role: 'coder', cwd, name: 'Review expert' });
+    return { store: ctx.store, seat, cwd };
+  }
+
+  function completed(store, seat, task, { report, registered = false, stdout = [], state = 'done' } = {}) {
+    const { seq } = store.recordEvent({ seat, kind: 'task', body: task });
+    const id = registered ? store.startRun({ seat, taskSeq: seq }) : null;
+    for (const body of stdout) store.recordEvent({ seat, kind: 'stdout', body });
+    const file = report === undefined ? null : store.saveReport({ seat, run: seq, text: report });
+    if (registered) store.finishRun({ id, state, reportFile: file });
+    if (state === 'interrupted') {
+      store.recordEvent({ seat, kind: 'interrupted', body: 'Worker disappeared without a result' });
+    } else {
+      store.recordEvent({ seat, kind: 'exit', body: '0' });
+    }
+    store.setSeatState({ seat, state });
+    return { seq, file };
+  }
+
+  it('[C-1][C-5] prefers the newest registered business report before the requested task', async (t) => {
+    const { store, seat, cwd } = await history(t);
+    completed(store, seat, 'Older review', { registered: true, report: 'Older registered findings.' });
+    const text = 'The missing migration was added in the registered review.';
+    const expected = completed(store, seat, 'Registered review', { registered: true, report: text });
+    completed(store, seat, 'Legacy review', { report: 'Newer legacy findings.' });
+    completed(store, seat, 'Inspect logs', { stdout: ['Newer findings from stdout.'] });
+    completed(store, seat, '（服务消息，不是新任务）写交接：整理记录', {
+      registered: true, report: 'Report from the handoff writer.',
+    });
+    const otherDir = path.join(cwd, 'other-project');
+    fs.mkdirSync(otherDir);
+    const other = store.openSeat({ role: 'coder', cwd: otherDir, name: 'Review expert' }).seat;
+    completed(store, other, 'Review another project', { registered: true, report: 'Findings from the other project.' });
+    const current = completed(store, seat, 'Current review', { registered: true, report: 'Current findings.' });
+    completed(store, seat, 'Next review', { registered: true, report: 'Next findings.' });
+
+    const records = await store.expertRecords(seat, { recoverBefore: current.seq });
+    assert.deepEqual(records.recovery, {
+      source: 'registered', run: expected.seq, seat, status: 'done', text, file: expected.file,
+    });
+    assert.equal((await store.expertRecords(seat)).recovery ?? null, null);
+  });
+
+  it('[C-1][C-5] skips missing and blank registered reports and lists the newest legacy report once', async (t) => {
+    const { store, seat } = await history(t);
+    completed(store, seat, 'Older legacy review', { report: 'This review predates the migration.' });
+    const text = 'The migration also updates the rollback instructions.';
+    const expected = completed(store, seat, 'Legacy migration review', { report: text });
+    const missing = completed(store, seat, 'Registered review with a removed file', {
+      registered: true, report: 'This file will no longer be available.',
+    });
+    fs.unlinkSync(missing.file);
+    const blank = completed(store, seat, 'Registered review with a blank file', { registered: true, report: ' \n\t' });
+    completed(store, seat, 'Newer log review', { stdout: ['A later finding exists only in stdout.'] });
+    const current = store.recordEvent({ seat, kind: 'task', body: 'Resume review' });
+    const runsBefore = store.expertRuns(seat);
+    const eventsBefore = store.listEvents(seat);
+    const blankBefore = fs.readFileSync(blank.file, 'utf8');
+
+    const records = await store.expertRecords(seat, { recoverBefore: current.seq });
+    assert.deepEqual(records.recovery, {
+      source: 'legacy', run: expected.seq, seat, status: 'done', text, file: expected.file,
+    });
+    assert.equal(records.entries.filter(entry => entry.file === expected.file).length, 1);
+    assert.ok(!records.entries.some(entry => entry.file === missing.file));
+    assert.deepEqual(store.expertRuns(seat), runsBefore);
+    assert.deepEqual(store.listEvents(seat), eventsBefore);
+    assert.equal(fs.readFileSync(expected.file, 'utf8'), text + '\n');
+    assert.equal(fs.readFileSync(blank.file, 'utf8'), blankBefore);
+    assert.equal(fs.existsSync(missing.file), false);
+  });
+
+  it('[C-1][C-5] uses only the newest eligible task output after its final tool call and bounds the excerpt', async (t) => {
+    const { store, seat } = await history(t);
+    completed(store, seat, 'Older log review', { stdout: ['Older stdout conclusion.'] });
+    const first = completed(store, seat, 'Interrupted log review', {
+      state: 'interrupted',
+      stdout: ['Inspected the log.', '· read first.log', 'Draft conclusion.', '· read second.log',
+        'The retry resumed after the timeout.', 'The final write is still pending.'],
+    });
+    completed(store, seat, '（服务消息，不是新任务）写交接：整理记录', {
+      stdout: ['The handoff writer summarized the work.'],
+    });
+    const long = completed(store, seat, 'Extended log review', {
+      stdout: ['· read trace.log', 'The trace confirms that the retry resumed. '.repeat(80).trim()],
+    });
+    const current = store.recordEvent({ seat, kind: 'task', body: 'Resume log review' });
+    store.recordEvent({ seat, kind: 'stdout', body: 'Current task output.' });
+    const firstFile = store.reportFile(seat, first.seq);
+    const longFile = store.reportFile(seat, long.seq);
+    const runsBefore = store.expertRuns(seat);
+    const eventsBefore = store.listEvents(seat);
+
+    const earlier = await store.expertRecords(seat, { recoverBefore: long.seq });
+    assert.deepEqual(earlier.recovery, {
+      source: 'output', run: first.seq, seat, status: 'interrupted',
+      text: 'The retry resumed after the timeout.\nThe final write is still pending.', file: null,
+    });
+    const records = await store.expertRecords(seat, { recoverBefore: current.seq });
+    const { text, ...origin } = records.recovery;
+    assert.deepEqual(origin, { source: 'output', run: long.seq, seat, status: 'done', file: null });
+    assert.ok(text.length <= 2400);
+    assert.match(text, /the retry resumed/);
+    assert.doesNotMatch(text, /read trace\.log|Current task output/);
+    for (const file of [firstFile, longFile]) {
+      assert.equal(fs.existsSync(file), false);
+      assert.ok(!records.entries.some(entry => entry.file === file));
+      assert.ok(!earlier.entries.some(entry => entry.file === file));
+    }
+    assert.deepEqual(store.expertRuns(seat), runsBefore);
+    assert.deepEqual(store.listEvents(seat), eventsBefore);
+  });
+
+  it('[C-1] rejects a stale report link to another task and ignores runner status lines', async (t) => {
+    const { store, seat } = await history(t);
+    const older = completed(store, seat, 'First review', { report: 'First answer' });
+    const { seq } = store.recordEvent({ seat, kind: 'task', body: 'Failed retry' });
+    const id = store.startRun({ seat, taskSeq: seq });
+    store.recordEvent({ seat, kind: 'stdout', body: '(Loading mode: fresh)' });
+    store.recordEvent({ seat, kind: 'exit', body: '1' });
+    store.finishRun({ id, state: 'failed', reportFile: older.file });
+    const { seq: recoverBefore } = store.recordEvent({ seat, kind: 'task', body: 'Next review' });
+    const records = await store.expertRecords(seat, { recoverBefore });
+    assert.equal(records.recovery.run, older.seq, 'the answer belongs to the first task');
+    assert.equal(records.recovery.source, 'legacy');
+    fs.unlinkSync(older.file);
+    assert.equal((await store.expertRecords(seat, { recoverBefore })).recovery, null);
+  });
+
+  it('[C-1][C-3] uses a completed fork filed under this expert, never a live or unrelated fork', async (t) => {
+    const { store, seat } = await history(t);
+    const { seat: fork } = store.openSeat({ role: 'coder', parent: seat, fork: true });
+    const { seq } = store.recordEvent({ seat: fork, kind: 'task', body: 'Review a file' });
+    const id = store.startRun({ seat: fork, expert: seat, taskSeq: seq });
+    const file = store.saveReport({ seat: fork, run: seq, text: 'Fork evidence' });
+    const before = () => store.recordEvent({ seat, kind: 'task', body: 'Follow up' }).seq;
+    assert.equal((await store.expertRecords(seat, { recoverBefore: before() })).recovery, null);
+    store.recordEvent({ seat: fork, kind: 'exit', body: '0' });
+    store.finishRun({ id, state: 'done', reportFile: file });
+    const recoverBefore = before();
+    const result = await store.expertRecords(seat, { recoverBefore });
+    assert.deepEqual(result.recovery, {
+      source: 'registered', seat: fork, run: seq, status: 'done', file, text: 'Fork evidence',
+    });
+    const other = store.openSeat({ role: 'coder' }).seat;
+    assert.equal((await store.expertRecords(other, { recoverBefore })).recovery, null);
+  });
+
+  it('[C-1][C-5] leaves recovery absent when the only prior report is missing and there is no output', async (t) => {
+    const { store, seat } = await history(t);
+    const missing = completed(store, seat, 'Earlier review', { registered: true, report: 'Removed findings.' });
+    fs.unlinkSync(missing.file);
+    const current = store.recordEvent({ seat, kind: 'task', body: 'Resume review' });
+    const records = await store.expertRecords(seat, { recoverBefore: current.seq });
+    assert.equal(records.recovery ?? null, null);
+    assert.ok(!records.entries.some(entry => entry.file === missing.file));
+    assert.equal(fs.existsSync(missing.file), false);
+  });
+});
+
 // The ledger's views for a model reader (store.listSeatsCompact, store.runSummary): who counts as a
 // living directory expert, and what one run comes back as — status, verdict, unfinished list and a
 // report cut to its budget, taken from the output when no report file exists.

@@ -1659,6 +1659,7 @@ async function main() {
   if (!resultPath) throw new Error(message('缺环境变量 SPECIALIST_SEAT_RESULT：结果 JSON 写哪', 'Missing SPECIALIST_SEAT_RESULT: result JSON destination is required'));
   // A fresh fork (exec.mjs, seat_start fork "fresh"): no history of any kind, whatever else is set.
   const fresh = (process.env.SPECIALIST_SEAT_FRESH ?? '').trim() === '1';
+  const recoveredHistory = !fresh && process.env.SPECIALIST_SEAT_RECOVERED === '1';
   const sessionFileEnv = process.env.SPECIALIST_SEAT_SESSION_FILE;
   const previousSession = !fresh && sessionFileEnv ? await prepareSessionFile(sessionFileEnv) : null;
   // The hand-off document (exec.mjs names it once it writes them, L-1): named in the note when the
@@ -1769,13 +1770,14 @@ async function main() {
       throw new Error(message('原会话已不可用，跳过自动交接', 'Original session unavailable; skipping automatic hand-off'));
     }
     // C-1: how this run's session is loaded: the backend continues the log (resumed), a fresh session is
-    // given the previous log as text or the seat's expertise note (loaded), or it starts with nothing (fresh).
+    // given prior history, expertise or an excerpt already in the task (loaded), or starts fresh.
     // Native resume takes the thread ID and does not need a transcript in the
     // prompt. Build it only for a backend that will actually receive it.
     if (!resumes && !ctx.handoff) {
       ctx.handoff = await makeHandoff();
     }
-    ctx.load = resumes ? 'resumed' : ctx.handoff && !fresh ? 'loaded' : 'fresh';
+    const loaded = !fresh && (Boolean(ctx.handoff) || recoveredHistory);
+    ctx.load = resumes ? 'resumed' : loaded ? 'loaded' : 'fresh';
     loadMode = ctx.load;
     if (backend.kind === 'deepseek') {
       process.stdout.write(message(`（装载方式：${ctx.load}）\n`, `(Loading mode: ${ctx.load})\n`));

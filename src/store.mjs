@@ -2058,7 +2058,7 @@ function peerHandoffs(expert, limit = 5) {
 // under its newest run), the session the seat row still names (a ledger from before the runs table has no
 // run rows for it), and the hand-off documents, newest first. Missing files are left out: a path the
 // expert cannot open is worse than no path. `handoff` is the newest own recovery summary, or ''.
-export async function expertRecords(expert, { limit = 10 } = {}) {
+export async function expertRecords(expert, { limit = 10, recoverBefore = null } = {}) {
   const entries = [];
   const seen = new Set();
   const add = (kind, file, at) => {
@@ -2076,16 +2076,25 @@ export async function expertRecords(expert, { limit = 10 } = {}) {
     attempted.add(file);
     add('session', await prepareSessionFile(path.resolve(file), { pathOnly: true }), at);
   };
-  const runs = expertRuns(expert, { limit });
-  const held = conn().prepare('SELECT session_file, updated_at, pending_handoff FROM seats WHERE id = ?').get(expert);
+  const recovering = Number.isSafeInteger(recoverBefore) && recoverBefore > 0;
+  const runs = expertRuns(expert, { limit }).filter(run =>
+    !recovering || (run.ended_at && run.task_seq != null && run.task_seq < recoverBefore));
+  const held = conn().prepare('SELECT id, state, session_file, updated_at, pending_handoff FROM seats WHERE id = ?').get(expert);
   if (held?.session_file && !runs.some((run) => sameSessionFile(run.session_file, held.session_file))) {
     await addSession(held.session_file, held.updated_at);
   }
   for (const run of runs) {
     const at = run.ended_at ?? run.started_at;
     await addSession(run.session_file, at);
-    add('report', run.report_file, at);
+    if (!recovering || reportBelongsTo(run.seat, run.task_seq, run.report_file)) {
+      add('report', run.report_file, at);
+    }
   }
+  // Only the dispatch path knows whether native resume was possible. A path
+  // listing or a merge marker alone must never request a previous answer.
+  const recovery = held && recovering
+    ? recoverWork(held, recoverBefore, limit, add)
+    : null;
   let handoffs = [];
   try {
     const dir = handoffDir(expert);
@@ -2107,17 +2116,17 @@ export async function expertRecords(expert, { limit = 10 } = {}) {
   }
   // Merge/split documents travel through the one-time marker. Keep listing
   // their paths, but never replay one as the seat's own recovery summary.
-  if (!handoffs.length) return { entries, handoff: '' };
+  if (!handoffs.length) return { entries, handoff: '', recovery };
   let pending = null;
   if (held?.pending_handoff) {
     try { pending = JSON.parse(held.pending_handoff)?.file; }
-    catch { return { entries, handoff: '' }; }
+    catch { return { entries, handoff: '', recovery }; }
   }
   const received = conn().prepare(
     "SELECT 1 FROM events WHERE seat=? AND kind='handoff' AND instr(body, ?) > 0 LIMIT 1"
   );
   const handoff = handoffs.find(file => file !== pending && !received.get(expert, file));
-  return { entries, handoff: handoff ?? '' };
+  return { entries, handoff: handoff ?? '', recovery };
 }
 
 // Several writes as one commit (2026-10-11). Every ledger write is its own commit otherwise, and a run
@@ -2412,6 +2421,87 @@ function runFacts(database, row, task) {
   const backlog = leftEvent ? String(leftEvent.body).replace(/^(?:它报告没做完的部分：|Reported backlog:)\n?/, '').trim() : null;
   const endedAt = exit?.at ?? (ended ? (events.at(-1)?.at ?? null) : null);
   return { from, until, events, lastOf, exit, isLatest, ended, status, verdict, backlog, endedAt };
+}
+
+const RECOVERY_CHARS = 2400;
+
+// Only service-owned reports can become prompt text. In particular, a stale
+// ledger path must not make an unrelated file or another seat's answer readable.
+function reportBelongsTo(seat, run, file) {
+  if (!file || !path.isAbsolute(file) || path.extname(file) !== '.md') return false;
+  const expected = reportFile(seat, run);
+  const dir = path.dirname(expected);
+  if (path.dirname(path.resolve(file)) !== dir) return false;
+  // Named reports can be registered explicitly. Numbered files belong to
+  // exactly one task, even when a bad index points at a different number.
+  if (/^\d+\.md$/.test(path.basename(file)) && path.resolve(file) !== expected) return false;
+  try {
+    return fs.lstatSync(REPORTS_DIR).isDirectory() && fs.lstatSync(dir).isDirectory() && fs.lstatSync(file).isFile();
+  } catch { return false; }
+}
+
+// Read only the end of this task's answer. Unlike task_result, never save
+// a reconstructed file or fall back to the tool trace when no answer survives.
+function recoveryOutput(database, seat, from, until) {
+  const rows = database.prepare(
+    "SELECT substr(body,1,2)='· ' AS tool, substr(body,?) AS tail FROM events " +
+    "WHERE seat=? AND kind='stdout' AND seq>? AND seq<? ORDER BY seq DESC"
+  ).iterate(-RECOVERY_CHARS - 1, seat, from, until);
+  let text = '';
+  for (const { tool, tail } of rows) {
+    if (tool) break;
+    if (/^(?:\(Loading mode: (?:fresh|resumed|loaded)\)|（装载方式：(?:fresh|resumed|loaded)）)$/.test(tail?.trim())) break;
+    if (!text && !tail?.trim()) continue;
+    text = (tail ?? '') + (text ? '\n' + text : '');
+    if (text.length > RECOVERY_CHARS) {
+      return '…' + text.slice(1 - RECOVERY_CHARS).replace(/^[\uDC00-\uDFFF]/, '');
+    }
+  }
+  return text.trim();
+}
+
+// C-1: old ledgers predate runs. Follow the expert's task events and only
+// those forks explicitly filed under the expert. Never read an in-flight run.
+function recoverWork(held, before, limit, add) {
+  const database = conn();
+  const tasks = database.prepare(
+    `SELECT seq, seat, at FROM events
+     WHERE kind='task' AND seq<? AND coalesce(body,'') NOT LIKE '（服务消息，不是新任务）写交接：%'
+       AND (seat=? OR seq IN (SELECT task_seq FROM runs WHERE expert=? AND seat<>expert AND ended_at IS NOT NULL))
+     ORDER BY seq DESC LIMIT ?`
+  ).all(before, held.id, held.id, limit);
+  const candidates = [];
+  for (const task of tasks) {
+    const seat = task.seat;
+    const run = Number(task.seq);
+    const saved = runByTask(seat, run);
+    if (saved ? saved.expert !== held.id || !saved.ended_at : seat !== held.id) continue;
+    const facts = runFacts(database, saved ? { id: seat, state: saved.state } : held, task);
+    if ((!saved && !facts.ended) || facts.exit?.seq >= before) continue;
+    const status = saved?.state ?? facts.status;
+    const until = Math.min(before, facts.until, facts.exit?.seq ?? before);
+    candidates.push({ seat, run, status, until, at: task.at, registered: saved?.report_file });
+  }
+  // Prefer a saved document over console output, newest first within each
+  // source. A missing, empty or unreadable file does not end the search.
+  let recovery = null;
+  for (const source of ['registered', 'legacy']) {
+    for (const { seat, run, status, at, registered } of candidates) {
+      const file = source === 'registered' ? registered : reportFile(seat, run);
+      if (!file || (source === 'legacy' && file === registered)) continue;
+      if (!reportBelongsTo(seat, run, file)) continue;
+      const text = excerpt(file, RECOVERY_CHARS);
+      if (!text) continue;
+      add('report', file, at);
+      recovery ??= { seat, source, run, status, file, text };
+    }
+  }
+  if (recovery) return recovery;
+  for (const { seat, run, status, until } of candidates) {
+    const text = recoveryOutput(database, seat, run, until);
+    if (text) return { seat, source: 'output', run, status, file: null, text };
+  }
+  return null;
 }
 
 // One completed business run on this exact seat. Do not feed an earlier
