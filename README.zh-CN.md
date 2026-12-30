@@ -8,6 +8,9 @@
 
 **`简体中文` · [`English`](./README.md)** · [v0.3.0 · 更新日志](./CHANGELOG.zh-CN.md) · 需求以 `doc/PRD.md` 为准（[查看](./doc/PRD.md)）
 
+**[从智能体到组织](https://homura-tokido.com/from-agents-to-organizations.html)**　·　[English](https://homura-tokido.com/from-agents-to-organizations-en.html)<br>
+把一百份 PDF 陆续交给同一位专家。到了第一百零一份，它会反过来提醒我什么？
+
 <img src="./doc/wall-preview.webp" width="880" alt="实时岗位墙：长驻 specialist 座位与后端控制">
 
 </div>

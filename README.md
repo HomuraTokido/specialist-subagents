@@ -8,6 +8,9 @@ Switch MCP clients and pick up where the same subagent left off. Each seat keeps
 
 **`English` · [`简体中文`](./README.zh-CN.md)** · [v0.3.0 · Changelog](./CHANGELOG.md) · Spec: [`doc/PRD.md`](./doc/PRD.md)
 
+**[From Agents to Organizations](https://homura-tokido.com/from-agents-to-organizations-en.html)** · [中文](https://homura-tokido.com/from-agents-to-organizations.html)<br>
+Give one specialist a hundred documents. On the next one, what might it notice before you do?
+
 <img src="./doc/wall-preview-en.webp" width="880" alt="Live role wall with persistent specialist seats and backend controls">
 
 </div>
