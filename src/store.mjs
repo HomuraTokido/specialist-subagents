@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { loadRoles } from './role-config.mjs';
 import fs from 'node:fs';
+import { windowsDirectoryKey } from './daemon-cwd.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { equivalentCost } from './pricing.mjs';
@@ -1286,7 +1287,8 @@ export function realDir(dir) {
 // win32 folded and nothing resolved symlinks, so a junction and its target were two experts.
 function dirKey(dir) {
   const real = realDir(dir);
-  return process.platform === 'win32' || process.platform === 'darwin' ? real.toLowerCase() : real;
+  if (process.platform === 'win32') return windowsDirectoryKey(real);
+  return process.platform === 'darwin' ? real.toLowerCase() : real;
 }
 
 // Is someone of this role already at work in this directory? A follow-up is not stacked on a
@@ -2194,11 +2196,16 @@ export function seatStamps() {
   return new Map(conn().prepare('SELECT id, state, updated_at FROM seats').all().map((row) => [row.id, `${row.state}|${row.updated_at}`]));
 }
 
-export function listSeats({ state } = {}) {
+export function listSeats({ state, cwd = null } = {}) {
   const database = conn();
   const rows = state
     ? database.prepare('SELECT * FROM seats WHERE state = ? ORDER BY role, instance').all(state)
     : database.prepare('SELECT * FROM seats ORDER BY role, instance').all();
+  if (cwd !== null) {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) throw new Error('cwd must be an absolute directory path');
+    const key = dirKey(cwd);
+    return rows.filter((row) => row.cwd && dirKey(row.cwd) === key).map(seatRow);
+  }
   return rows.map(seatRow);
 }
 

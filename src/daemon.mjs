@@ -806,7 +806,7 @@ export async function route(req, res) {
         lang,
       ));
     }
-    return send(res, 200, store.listSeats({ state }));
+    return send(res, 200, store.listSeats({ state, cwd: url.searchParams.get('cwd') || null }));
   }
   // The role wall's one reply (store.wallView): each role's card, runs in flight and recently ended,
   // difficulty classes. The page reads it again only when /events/wait says the ledger moved.

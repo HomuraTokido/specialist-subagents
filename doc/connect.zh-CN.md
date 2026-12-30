@@ -92,6 +92,18 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 
 启用可选 `SPECIALIST_SUBAGENTS_TOKEN` 时，在 daemon 与 MCP 进程中配置相同值；上述配置可用 `env`（OpenCode 为 `environment`）传入该环境变量。
 
+### WSL2 客户端共用 Windows 服务
+
+让 stdio MCP 留在 WSL2，方便它通知原来的 Codex 会话。先在两边查询 Windows 服务的 `/health`，核对进程号和台账路径一致，再把下面两项加到 WSL 的 MCP 环境。端口按 Windows 实际监听值填写。已有 env 表时合入字段，保留原有通知和认证配置。
+
+```toml
+[mcp_servers.specialist-subagents.env]
+SPECIALIST_SUBAGENTS_DAEMON_PLATFORM = "win32"
+SPECIALIST_SUBAGENTS_PORT = "23130"
+```
+
+找一个已有专家的目录，分别用 WSL 的 `/mnt/d/repos/example` 和 Windows 的 `D:\repos\example` 调用 `seat_list`，应得到相同的座位号。WSL 侧只在显式选择 Windows 服务时用 `wslpath -w` 转换 `seat_start`、`seat_list` 和 `seat_split` 各部分的工作目录。Linux 主目录会转成 WSL 共享路径，Windows 侧执行工具需要能访问该路径。任务原文中的命令、路径保持不变。此设置不复制历史，不挂载目录，也不改变专家实际工作的主机。
+
 ## 三、验证（三步，每步都有可看的输出）
 
 1. `role_list` → 期望 **9 个岗位**：`coder`、`explorer`、`product`、`tester`、`web_researcher`、`handyman`、`librarian`、`refiner`、`leader`，每个带 `grant` / `deny_intent` / `spawn`。

@@ -84,6 +84,20 @@ Web UI, CLI, MCP initialize.instructions, top-level `dispatch/*.md`, and this gu
 
 Chinese dispatch originals live in `dispatch/zh-CN/`. `roles/*.md` deliberately remain unchanged in Chinese as authentic production engineering samples; changing UI language does not translate those contracts. `SPECIALIST_SUBAGENTS_CALLER_TITLE` customizes "the user" in English and the corresponding label in Chinese.
 
+### WSL2 client with a Windows daemon
+
+Run the stdio bridge in WSL2 so it can notify the original Codex session. To share an existing Windows daemon, add these settings to the bridge's environment. Use the actual port of that daemon and confirm that its `/health` response has the same PID and ledger from both systems.
+
+```toml
+[mcp_servers.specialist-subagents.env]
+SPECIALIST_SUBAGENTS_DAEMON_PLATFORM = "win32"
+SPECIALIST_SUBAGENTS_PORT = "23130"
+```
+
+Merge the keys into an existing environment table rather than declaring it twice. Keep any existing notification and authentication settings. Without the platform setting paths pass through unchanged.
+
+Compare `seat_list` for `/mnt/d/repos/example` in WSL and `D:\repos\example` on Windows, substituting a directory with an existing expert. Both should return the same seat ID. The WSL bridge translates the working directory for `seat_start`, `seat_list` and each `seat_split` part via `wslpath -w`. A Linux home directory becomes a WSL UNC path. The Windows worker must be able to access that share. Commands and paths in task prose are left untouched. This setting does not copy histories, mount files or change where the worker executes.
+
 ## Verify a connection
 
 1. Call `role_list`: expect nine roles, including grant, deny_intent, and spawn metadata: coder, explorer, product, tester, web_researcher, handyman, librarian, refiner, leader.

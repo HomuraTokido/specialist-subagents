@@ -11,7 +11,14 @@ import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { FAKE_SLEEPER, sleep, startService, tempDir } from './lib/sandbox.mjs';
 import { loadStore } from './lib/store.mjs';
+import { windowsDirectoryKey } from '../src/daemon-cwd.mjs';
 import { MODE, openScenario } from './scenarios/driver.mjs';
+
+it('[E-7] Windows folds drive aliases but keeps distinct WSL directories separate', () => {
+  assert.equal(windowsDirectoryKey('D:\\Work'), windowsDirectoryKey('d:\\work'));
+  assert.equal(windowsDirectoryKey('\\\\wsl$\\Ubuntu\\home\\Work'), windowsDirectoryKey('\\\\wsl.localhost\\ubuntu\\home\\Work'));
+  assert.notEqual(windowsDirectoryKey('\\\\wsl$\\Ubuntu\\home\\Work'), windowsDirectoryKey('\\\\wsl$\\Ubuntu\\home\\work'));
+});
 
 const services = [];
 const scratches = [];

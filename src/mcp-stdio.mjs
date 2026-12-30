@@ -6,6 +6,7 @@
 // can use a background CLI wait or the separate blocking task_wait call.
 
 import fs from 'node:fs';
+import { daemonCwd } from './daemon-cwd.mjs';
 import packageInfo from '../package.json' with { type: 'json' };
 import { CodexCompletionBridge } from './codex-completion-bridge.mjs';
 import { availableWithoutTaskWait, LEAD_TOOLS } from './lead-tools.mjs';
@@ -909,7 +910,7 @@ const TOOL_HANDLERS = {
       task: args.task,
       owner: named || hostOwner(),
       parent: args.parent ?? null,
-      cwd: args.cwd ?? null,
+      cwd: daemonCwd(args.cwd) ?? null,
       domain: args.domain ?? null,
       topic: args.topic ?? null,
       seat: args.seat ?? null,
@@ -965,14 +966,17 @@ const TOOL_HANDLERS = {
   // a reminder turned the array into { reminder, seats } on one call only.
   seat_list: async (args) => {
     if (args.full) {
-      const rows = await api('GET', `/seats${args.state ? `?state=${encodeURIComponent(args.state)}` : ''}`);
+      const query = new URLSearchParams();
+      if (args.state) query.set('state', args.state);
+      if (args.cwd) query.set('cwd', daemonCwd(args.cwd));
+      const rows = await api('GET', query.size ? `/seats?${query}` : '/seats');
       const { error } = await notices({ remind: false });
       if (error && rows && typeof rows === 'object') rows[MORE_BLOCKS] = [error];
       return rows;
     }
     const query = new URLSearchParams({ view: 'compact' });
     if (args.state) query.set('state', args.state);
-    if (args.cwd) query.set('cwd', args.cwd);
+    if (args.cwd) query.set('cwd', daemonCwd(args.cwd));
     if (args.domain) query.set('domain', args.domain);
     if (args.role) query.set('role', args.role);
     const rows = await api('GET', `/seats?${query}`);
@@ -1056,7 +1060,8 @@ const TOOL_HANDLERS = {
   seat_split: (args) => {
     if (!args.seat) throw new Error('seat_split: seat is required');
     if (!Array.isArray(args.parts) || args.parts.length < 2) throw new Error(message('seat_split: parts 至少要两个', 'seat_split: parts must contain at least two entries'));
-    return api('POST', '/seat/split', { seat: args.seat, parts: args.parts });
+    const parts = args.parts.map((part) => part?.cwd ? { ...part, cwd: daemonCwd(part.cwd) } : part);
+    return api('POST', '/seat/split', { seat: args.seat, parts });
   },
 };
 
