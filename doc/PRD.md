@@ -198,6 +198,8 @@
 
 2026-12-27 · MCP 按握手客户端选择等待。Antigravity 使用后台 CLI，Codex 使用原对话完成通知或按 run 取回。两者在 full、core 和 Leader 均隐藏并拒绝 `task_wait`，其余客户端保留阻塞策略。工具说明按实际忙时分身行为编写。验收见 entry 测试。
 
+2027-01-01 · 「マスター」明确变更需求（「你继续用wsl 你给他加一个task wait 反正就是把别的宿主的功能，或者说把你被没收的功能加回去。只是在windows内不加」）：MCP stdio 进程按自身运行环境判定处于 Linux WSL 时，对识别为 Codex 的客户端（覆盖 `full`、`core` 与 `Leader`）恢复原有 `task_wait` 暴露、调用与指引，复用既有阻塞等待、超时、取消及并发不饥饿实现；不依据 daemon 平台、工作目录、调用参数、元数据或客户端名伪造 WSL。Windows 原生 Codex、非 WSL Linux/macOS Codex 与 Antigravity 保持隐藏并拒绝 `task_wait`，其余宿主不变。`seat_start` 仍非阻塞；若完成通知可登记仍优先完成通知，未登记时 `next`、`dispatch_guide`、`seat_start`、`task_result` 与 `seat_show` 指引使用 `task_wait(run=...)` 或 `task_result(run=...)`。验收见 `tests/entry.test.mjs`（宿主与运行环境矩阵、真实 `tools/list`、`seat_start`、`task_wait` 阻塞/超时/取消/并发）。
+
 ### 4.7 角色与边界
 
 **R-1 角色是数据（原 FR-1）。** 角色的合同、工具白名单、后端顺序都写在 `roles.json` 和 `roles/<角色>.md`，换模型、改工具面只改数据。当前内置 explorer、web_researcher、product、coder、tester、handyman、librarian、refiner 和 leader（R-6）。实际可用的岗位以 `role_list` 和当前授权为准。启动时校验岗位合同和工具权限。 验收同时核对岗位说明与有效设置、关闭岗位 skill 后的会话续接，以及已禁用的推理档不能经保存接口重新启用。

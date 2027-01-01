@@ -94,7 +94,7 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 
 ### WSL2 客户端共用 Windows 服务
 
-让 stdio MCP 留在 WSL2，与 WSL 侧的 `codex app-server` 同侧运行。注意：Windows 上的 Codex Desktop 打开 WSL2 项目时，以纯 stdio 模式启动 WSL `codex app-server`，不监听 `app-server-control.sock`，也不向第三方 MCP 暴露 `CODEX_APP_TOOLS_PIPE_PATH` 与 `CODEX_APP_TOOLS_TOKEN`；因此该场景下自动完成通知会如实报告不可用（明确区分控制 socket 缺失、断链、无监听或当前线程未加载），完成后请按 `run` 调用 `task_result` 取回结果。先在两边查询 Windows 服务的 `/health`，核对进程号和台账路径一致，再把下面两项加到 WSL 的 MCP 环境。端口按 Windows 实际监听值填写。已有 env 表时合入字段，保留原有通知和认证配置。
+让 stdio MCP 留在 WSL2，与 WSL 侧的 `codex app-server` 同侧运行。注意：Windows 上的 Codex Desktop 打开 WSL2 项目时，以纯 stdio 模式启动 WSL `codex app-server`，不监听 `app-server-control.sock`，也不向第三方 MCP 暴露 `CODEX_APP_TOOLS_PIPE_PATH` 与 `CODEX_APP_TOOLS_TOKEN`；因此该场景下自动完成通知会如实报告不可用（明确区分控制 socket 缺失、断链、无监听或当前线程未加载）。由于该 MCP stdio 进程本身运行在 Linux WSL 中，WSL 内的 Codex 客户端（含 `full`、`core` 与 Leader）保留 `task_wait`，未登记完成通知时可直接按原 `run` 阻塞等待报告，或稍后调用 `task_result(run=...)` 取回；Windows 原生、非 WSL Linux/macOS 上的 Codex 与 Antigravity 仍保持隐藏并拒绝 `task_wait`。先在两边查询 Windows 服务的 `/health`，核对进程号和台账路径一致，再把下面两项加到 WSL 的 MCP 环境。端口按 Windows 实际监听值填写。已有 env 表时合入字段，保留原有通知和认证配置。
 
 ```toml
 [mcp_servers.specialist-subagents.env]
@@ -121,7 +121,7 @@ SPECIALIST_SUBAGENTS_PORT = "23130"
 
 `seat_start` 可用 `level: "standard"` 或 `"max"` 指定单次档位，不改变全局设置或下一单。设置页展开时显示完整模型目录，已保存但暂时不在目录里的模型也会保留。需要输入其他名称时，选择列表末尾的“自定义模型…”。
 
-MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调用也会被拒绝。按 `seat_start.next` 操作。Codex 收到完成通知后按原 run 调用 `task_result`，未登记通知时稍后按 run 取回。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
+MCP 握手识别到 Antigravity 或非 WSL 环境（Windows 原生、非 WSL Linux、macOS）的 Codex 后会隐藏 `task_wait`，直接调用也会被拒绝。运行在 Linux WSL 内的 Codex 客户端（含 `full`、`core` 与 Leader）保留 `task_wait`：完成通知登记成功时仍优先通知并按原 run 调用 `task_result`，未登记通知时可用 `task_wait` 按原 run 等待报告或稍后用 `task_result` 取回。按 `seat_start.next` 操作。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
 
 服务环境变量取 `1` 开启、`0` 关闭。`SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` 精简普通成员的上下文，保留项目规则。`SPECIALIST_SUBAGENTS_REFINE_BY_AGE` 每小时检查低频岗位，至少 2 条新困难且最早已满 14 天时也可派出 refiner，可能增加模型调用。条数和天数分别由 `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT`、`SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS` 调整。两项默认关闭，原有 5 条触发规则保留。
 

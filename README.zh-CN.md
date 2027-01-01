@@ -229,7 +229,7 @@ Codex 每单按会话用量的增量记账，含收尾请求。无法核实增�
 
 `seat_start` 可用 `level: "standard"` 或 `"max"` 指定单次档位，不改变全局设置或下一单。设置页展开时显示完整模型目录，已保存但暂时不在目录里的模型也会保留。需要输入其他名称时，选择列表末尾的“自定义模型…”。
 
-MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调用也会被拒绝。按 `seat_start.next` 操作。Codex 收到完成通知后按原 run 调用 `task_result`，未登记通知时稍后按 run 取回。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
+MCP 握手识别到 Antigravity 或非 WSL 环境（Windows 原生、非 WSL Linux、macOS）的 Codex 后会隐藏 `task_wait`，直接调用也会被拒绝。运行在 Linux WSL 内的 Codex 客户端（含 `full`、`core` 与 Leader）保留 `task_wait`：完成通知登记成功时仍优先通知并按原 run 调用 `task_result`，未登记通知时可用 `task_wait` 按原 run 等待报告或稍后用 `task_result` 取回。按 `seat_start.next` 操作。Antigravity 使用后台 CLI 等待。其他客户端可在工具可见时使用阻塞等待。
 
 开启 `SPECIALIST_SUBAGENTS_CODEX_NOTIFY=1` 后优先使用 Desktop 工具管道。Linux 没有该管道时，MCP 可经本机 Codex App Server 的私有 socket 将任务完成事件交回已加载的原会话。此方式需要服务端支持 `turn/start.toolOutput`，并装有 Node 的可选模块 `ws`（Debian 软件包 `node-ws`）。更新后请在 Desktop 新会话中使用。投递被拒绝或结果不明时不会自动重发。
 

@@ -229,7 +229,7 @@ To inherit every upstream file unchanged, add `PUBLIC_BASE` to the downstream re
 
 `seat_start` accepts `level: "standard"` or `"max"` for one run. A subsequent dispatch keeps the wall’s global settings. In Settings each model menu always shows the complete catalog, including any saved value currently absent from it. Choose **Custom model…** at the bottom to enter an unlisted model.
 
-After the MCP handshake, Codex and Antigravity omit `task_wait` and refuse cached calls to it. Follow `seat_start.next`. Codex uses a completion notification and `task_result` for the same run. If no notification was registered, retrieve the result by run ID later. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
+After the MCP handshake, Antigravity and non-WSL Codex (Windows native, non-WSL Linux, macOS) omit `task_wait` and refuse cached calls to it. Codex clients running inside Linux WSL keep `task_wait` across `full`, `core`, and Leader when completion notifications are unavailable, while still preferring completion notifications when registration succeeds. Follow `seat_start.next`. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
 
 With `SPECIALIST_SUBAGENTS_CODEX_NOTIFY=1`, the Desktop tools pipe takes priority. On Linux without that pipe, the MCP server can return terminal events to the original loaded thread via the private local Codex App Server socket. This requires a server supporting `turn/start.toolOutput` and the optional Node `ws` module (Debian package `node-ws`). Use a new Desktop thread after updating. A rejected or unconfirmed send never triggers a second attempt.
 

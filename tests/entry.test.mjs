@@ -8,6 +8,7 @@ import { after, before, describe, it } from 'node:test';
 import { startMcp } from './lib/mcp.mjs';
 import { REPO, startService, tempDir, FAKE_SLEEPER } from './lib/sandbox.mjs';
 import { checkSettings, normalizeLevel, planFor } from '../src/presets.mjs';
+import { hostDisablesTaskWait, hostWaitHintFor, isWslRuntime } from '../src/mcp-stdio.mjs';
 
 const TEST_HOST = { name: 'entry-test-client', version: '1' };
 const LEAD_ENV = { SPECIALIST_CALLER_SEAT: 'seat-leader-1', SPECIALIST_CALLER_DISPATCH: '1' };
@@ -686,14 +687,61 @@ describe('task_wait / task_result', () => {
     return cli;
   }
 
+  it('[O-2][O-5][O-7] host wait policy matrix enables task_wait for Codex only in Linux WSL', () => {
+    const wslKernelOnly = { platform: 'linux', release: '6.18.58.1-microsoft-standard-WSL2', env: {} };
+    const wslEnvOnly = { platform: 'linux', release: '6.8.0-generic', env: { WSL_DISTRO_NAME: 'Ubuntu-26.04' } };
+    const wslInteropOnly = { platform: 'linux', release: '6.8.0-generic', env: { WSL_INTEROP: '/run/WSL/500_interop' } };
+    const nativeWin = {
+      platform: 'win32',
+      release: '10.0.26100',
+      env: { WSL_DISTRO_NAME: 'Ubuntu-26.04', WSL_INTEROP: '/run/WSL/500_interop', SPECIALIST_SUBAGENTS_DAEMON_PLATFORM: 'win32' },
+    };
+    const nonWslLinux = {
+      platform: 'linux',
+      release: '6.8.0-45-generic',
+      env: { SPECIALIST_SUBAGENTS_DAEMON_PLATFORM: 'win32' },
+    };
+    const macOs = { platform: 'darwin', release: '24.3.0', env: { WSL_DISTRO_NAME: 'Ubuntu-26.04' } };
+
+    for (const rt of [wslKernelOnly, wslEnvOnly, wslInteropOnly]) {
+      assert.equal(isWslRuntime(rt), true);
+      assert.equal(hostDisablesTaskWait('codex-mcp-client', rt), false);
+      assert.equal(hostDisablesTaskWait('Codex Desktop', rt), false);
+      assert.equal(hostDisablesTaskWait('antigravity-client', rt), true);
+      assert.equal(hostDisablesTaskWait('claude-code', rt), false);
+      const en = hostWaitHintFor('codex-mcp-client', { run: 77, lang: 'en', runtime: rt });
+      const zh = hostWaitHintFor('codex-mcp-client', { run: 77, lang: 'zh', runtime: rt });
+      assert.match(en, /Codex on WSL.*task_wait \(run=77\).*task_result \(run=77\)/s);
+      assert.match(zh, /Codex（WSL）.*task_wait（run=77）.*task_result（run=77）/s);
+    }
+    for (const rt of [nativeWin, nonWslLinux, macOs]) {
+      assert.equal(isWslRuntime(rt), false);
+      assert.equal(hostDisablesTaskWait('codex-mcp-client', rt), true);
+      assert.equal(hostDisablesTaskWait('Codex Desktop', rt), true);
+      assert.equal(hostDisablesTaskWait('antigravity-client', rt), true);
+      assert.equal(hostDisablesTaskWait('claude-code', rt), false);
+      assert.doesNotMatch(hostWaitHintFor('codex-mcp-client', { run: 77, lang: 'en', runtime: rt }), /task_wait/);
+      assert.doesNotMatch(hostWaitHintFor('codex-mcp-client', { run: 77, lang: 'zh', runtime: rt }), /task_wait/);
+    }
+  });
+
+  const runningInWsl = isWslRuntime();
+
   for (const [host, owner, antigravity] of [
     ['antigravity-client', 'codex', true],
     ['codex-mcp-client', 'claude-code', false],
   ]) {
     it(`[O-2] ${host} uses the handshake even when owner names another host`, async () => {
       const cli = antigravity ? installWaitCli() : null;
+      const allowWait = !antigravity && runningInWsl;
       const client = startMcp(service, { SPECIALIST_SUBAGENTS_CODEX_NOTIFY: antigravity ? '1' : '0' });
       const checkHint = (text, run = '<run>') => {
+        if (allowWait) {
+          assert.ok(text.includes(`task_wait (run=${run})`), text);
+          assert.ok(text.includes(`task_result (run=${run})`), text);
+          assert.doesNotMatch(text, /CLI wait|\.mjs" wait|Antigravity.*(?:background|wake)|background.*Antigravity/i);
+          return;
+        }
         assert.doesNotMatch(text, /task_wait/);
         if (antigravity) {
           assert.ok(text.includes(`node "${cli.replaceAll('\\', '/')}" wait ${run}`), text);
@@ -711,8 +759,9 @@ describe('task_wait / task_result', () => {
         checkHint(init.result.instructions);
         assert.equal((await client.tool('dispatch_guide')).text, init.result.instructions);
         const { tools } = (await client.request('tools/list')).result;
-        assert.deepEqual(tools.map(t => t.name).sort(), TOOLS_EXPECTED.filter(name => name !== 'task_wait'));
-        assert.doesNotMatch(JSON.stringify(tools), /task_wait/);
+        const expectedTools = allowWait ? TOOLS_EXPECTED : TOOLS_EXPECTED.filter(name => name !== 'task_wait');
+        assert.deepEqual(tools.map(t => t.name).sort(), expectedTools);
+        if (!allowWait) assert.doesNotMatch(JSON.stringify(tools), /task_wait/);
         for (const name of ['seat_start', 'task_result']) checkHint(tools.find(t => t.name === name).description);
 
         const reply = await client.tool('seat_start', { role: 'explorer', task: 'finish-after:2000', owner });
@@ -721,20 +770,27 @@ describe('task_wait / task_result', () => {
         assert.equal(codex_completion, undefined);
         checkHint(next, run);
         if (!antigravity) assert.match(next, /No completion notification registered/);
-        const refused = await client.tool('task_wait', { run });
-        assert.equal(refused.isError, true);
-        checkHint(refused.text, run);
         checkHint((await client.tool('task_result', { run })).text, run);
         checkHint((await client.tool('seat_show', { seat })).text, run);
-        if (antigravity) {
-          const { stdout } = await runCli(process.execPath, [cli, 'wait', String(run)], {
-            env: service.env, cwd: service.root, windowsHide: true, timeout: 20000,
-          });
-          assert.ok(stdout.includes(`Run #${run} ended`), stdout);
-          assert.match(stdout, /before\nafter/);
+        if (allowWait) {
+          const waited = await client.tool('task_wait', { run, timeout_seconds: 20 });
+          assert.equal(waited.isError, false, waited.text);
+          assert.ok(waited.text.includes(`Run #${run} ended`), waited.text);
+          assert.match(waited.text, /before\nafter/);
         } else {
-          // Observe completion independently of the simulated Codex session.
-          await mcp.tool('task_wait', { run, timeout_seconds: 20 });
+          const refused = await client.tool('task_wait', { run });
+          assert.equal(refused.isError, true);
+          checkHint(refused.text, run);
+          if (antigravity) {
+            const { stdout } = await runCli(process.execPath, [cli, 'wait', String(run)], {
+              env: service.env, cwd: service.root, windowsHide: true, timeout: 20000,
+            });
+            assert.ok(stdout.includes(`Run #${run} ended`), stdout);
+            assert.match(stdout, /before\nafter/);
+          } else {
+            // Observe completion independently of the simulated Codex session.
+            await mcp.tool('task_wait', { run, timeout_seconds: 20 });
+          }
         }
         assert.match((await client.tool('task_result', { run })).text, /before\nafter/);
       } finally {
@@ -753,28 +809,75 @@ describe('task_wait / task_result', () => {
       assert.equal(codex_completion.state, 'unavailable');
       assert.ok(next.includes(`task_result (run=${run})`));
       assert.match(next, /Completion notification not registered/);
-      assert.doesNotMatch(next, /task_wait|when notified|CLI wait/);
-      await mcp.tool('task_wait', { run, timeout_seconds: 20 });
+      if (runningInWsl) {
+        assert.ok(next.includes(`task_wait (run=${run})`), next);
+        assert.doesNotMatch(next, /when notified|CLI wait/);
+        const waited = await client.tool('task_wait', { run, timeout_seconds: 20 });
+        assert.equal(waited.isError, false, waited.text);
+        assert.ok(waited.text.includes(`Run #${run} ended`), waited.text);
+      } else {
+        assert.doesNotMatch(next, /task_wait|when notified|CLI wait/);
+        await mcp.tool('task_wait', { run, timeout_seconds: 20 });
+      }
     } finally {
       await client.close();
     }
   });
 
-  it('[O-2][R-6] core and Leader reject cached waits sent with the handshake', async () => {
-    for (const [name, hint] of [
-      ['Antigravity', /后台.*wait 123/],
-      [' CODEX-MCP-CLIENT ', /Codex.*task_result.*run=123/],
+  if (runningInWsl) {
+    it('[O-2][O-5][O-7] WSL Codex task_wait supports timeout, cancellation, and concurrent requests', async () => {
+      const client = startMcp(service, { SPECIALIST_SUBAGENTS_CODEX_NOTIFY: '0' });
+      try {
+        await client.init({ name: 'Codex Desktop', version: '1' });
+        const started = JSON.parse((await client.tool('seat_start', { role: 'explorer', task: 'hang' })).text);
+        const waiting = client.tool('task_wait', { run: started.run, timeout_seconds: 2 });
+        const t0 = Date.now();
+        const ping = await client.request('ping');
+        assert.deepEqual(ping.result, {});
+        const listed = await client.tool('seat_list', {});
+        assert.equal(listed.isError, false, listed.text);
+        assert.ok(Date.now() - t0 < 1500, 'concurrent MCP calls must not starve behind task_wait');
+        const timedOut = await waiting;
+        assert.equal(timedOut.isError, false, timedOut.text);
+        assert.match(timedOut.text, /still running/i);
+        assert.match(timedOut.text, new RegExp(`call task_wait \\(run=${started.run}\\)`));
+
+        const waitUntilCancel = client.tool('task_wait', { run: started.run, timeout_seconds: 15 });
+        await client.tool('task_cancel', { seat: started.seat, reason: 'wsl wait cancel test' });
+        const cancelled = await waitUntilCancel;
+        assert.equal(cancelled.isError, false, cancelled.text);
+        assert.ok(cancelled.text.includes(`Run #${started.run} ended`), cancelled.text);
+        assert.match(cancelled.text, /cancelled/i);
+      } finally {
+        await client.close();
+      }
+    });
+  }
+
+  it('[O-2][R-6] core and Leader apply host task_wait visibility consistently with the handshake', async () => {
+    for (const [name, antigravity, hint] of [
+      ['Antigravity', true, /后台.*wait 123/],
+      [' CODEX-MCP-CLIENT ', false, /Codex.*task_result.*run=123/],
     ]) {
-      for (const [env, count] of [[{ SPECIALIST_TOOL_PROFILE: 'core' }, 14], [LEAD_ENV, 7]]) {
+      const allowWait = !antigravity && runningInWsl;
+      for (const [env, baseCount] of [[{ SPECIALIST_TOOL_PROFILE: 'core' }, 14], [LEAD_ENV, 7]]) {
         const client = startMcp(service, { ...env, SPECIALIST_SUBAGENTS_LANG: 'zh' });
         try {
-          const [init, refused] = await Promise.all([client.init({ name }), client.tool('task_wait', { run: 123 })]);
-          assert.doesNotMatch(init.result.instructions, /task_wait/);
-          assert.equal(refused.isError, true);
-          assert.match(refused.text, hint);
-          const { tools } = (await client.request('tools/list')).result;
-          assert.equal(tools.length, count);
-          assert.doesNotMatch(JSON.stringify(tools), /task_wait/);
+          if (allowWait) {
+            const init = await client.init({ name });
+            assert.match(init.result.instructions, /Codex（WSL）.*task_wait/);
+            const { tools } = (await client.request('tools/list')).result;
+            assert.equal(tools.length, baseCount + 1);
+            assert.ok(tools.some(t => t.name === 'task_wait'));
+          } else {
+            const [init, refused] = await Promise.all([client.init({ name }), client.tool('task_wait', { run: 123 })]);
+            assert.doesNotMatch(init.result.instructions, /task_wait/);
+            assert.equal(refused.isError, true);
+            assert.match(refused.text, hint);
+            const { tools } = (await client.request('tools/list')).result;
+            assert.equal(tools.length, baseCount);
+            assert.doesNotMatch(JSON.stringify(tools), /task_wait/);
+          }
         } finally {
           await client.close();
         }

@@ -244,34 +244,72 @@ function resolveToolProfile(argv = process.argv.slice(2), env = process.env) {
 
 const TOOL_PROFILE = resolveToolProfile();
 
+// Determine from this MCP process's own OS/kernel environment whether it runs inside WSL.
+// Never derive this from daemon settings, cwd, tool arguments, MCP metadata, or clientInfo.
+export function isWslRuntime({ platform = process.platform, release = os.release(), env = process.env } = {}) {
+  if (platform !== 'linux') return false;
+  return /microsoft/i.test(String(release ?? ''))
+    || Boolean(env?.WSL_DISTRO_NAME?.trim())
+    || Boolean(env?.WSL_INTEROP?.trim());
+}
+
+export function isAntigravityClient(name) {
+  return typeof name === 'string' && /^antigravity(?:[-_ ](?:client|cli|ide))?$/i.test(name.trim());
+}
+
+export function isCodexClient(name) {
+  return typeof name === 'string' && /^codex(?:[-_ ](?:mcp[-_ ]client|client|cli|desktop|app|tui))?$/i.test(name.trim());
+}
+
+export function hostDisablesTaskWait(name, runtime) {
+  if (isAntigravityClient(name)) return true;
+  if (isCodexClient(name)) return !isWslRuntime(runtime);
+  return false;
+}
+
 // The stdio client's handshake selects the waiting strategy, independent of owner and backend.
 function isAntigravity() {
-  return typeof clientInfo?.name === 'string' && /^antigravity(?:[-_ ](?:client|cli|ide))?$/i.test(clientInfo.name.trim());
+  return isAntigravityClient(clientInfo?.name);
 }
 
 function isCodex() {
-  return typeof clientInfo?.name === 'string' && /^codex(?:[-_ ](?:mcp[-_ ]client|client|cli|desktop|app|tui))?$/i.test(clientInfo.name.trim());
+  return isCodexClient(clientInfo?.name);
+}
+
+function isWslCodex(runtime) {
+  return isCodex() && isWslRuntime(runtime);
 }
 
 function hostDisablesTool(name) {
-  return (isCodex() || isAntigravity()) && !availableWithoutTaskWait(name);
+  return hostDisablesTaskWait(clientInfo?.name) && !availableWithoutTaskWait(name);
 }
 
-function hostWaitHint(run = '<run>', lang = resolveLang()) {
-  if (isCodex()) {
+export function hostWaitHintFor(name, { run = '<run>', lang = resolveLang(), runtime } = {}) {
+  if (isCodexClient(name)) {
+    if (isWslRuntime(runtime)) {
+      return message(
+        `Codex（WSL）派单后可继续其他工作；已登记完成通知时收到通知再用 task_result（run=${run}）取报告。未登记完成通知时，可用 task_wait（run=${run}）等待本单结束并直接带回报告，或稍后用 task_result（run=${run}）取回。不要轮询。`,
+        `In Codex on WSL, continue other work and keep the run number. If a completion notification was registered, use task_result (run=${run}) when notified. Otherwise, call task_wait (run=${run}) to wait for the report, or retrieve it later with task_result (run=${run}). Do not poll.`,
+        lang,
+      );
+    }
     return message(
       `Codex 派单后可继续其他工作。保留运行号，已登记完成通知时收到通知再用 task_result（run=${run}）取报告。不要轮询。`,
       `In Codex, continue other work and keep the run number. If a completion notification was registered, use task_result (run=${run}) when notified. Do not poll.`,
       lang,
     );
   }
-  if (!isAntigravity()) return null;
+  if (!isAntigravityClient(name)) return null;
   const command = `node "${CLI_FILE.replaceAll('\\', '/')}" wait ${run}`;
   return message(
     `在后台终端执行 ${command}，即可继续其他工作或结束本轮。命令结束后由 Antigravity 异步唤醒并带回报告。不要轮询。`,
     `Run ${command} in a background terminal and continue other work or end the turn. Antigravity will wake you with the report when the command exits. Do not poll.`,
     lang,
   );
+}
+
+function hostWaitHint(run = '<run>', lang = resolveLang()) {
+  return hostWaitHintFor(clientInfo?.name, { run, lang });
 }
 
 function visibleTool(name) {
@@ -877,6 +915,12 @@ function afterDispatch({ seat, run }) {
   if (isCodex()) {
     // The bridge replaces this fallback on success and appends its reason on failure.
     const status = codexCompletionBridge.enabled ? '' : message('本连接未登记完成通知。', 'No completion notification registered on this connection. ');
+    if (isWslCodex()) {
+      return status + message(
+        `保留派单记录，可直接用 task_wait（${target}）等待报告，或稍后用 task_result（${target}）取回，不要轮询。`,
+        `Keep the dispatch record. Use task_wait (${target}) to wait for the report, or retrieve it later with task_result (${target}). Do not poll.`,
+      );
+    }
     return status + message(
       `保留派单记录，后续用 task_result（${target}）取报告，不要轮询。`,
       `Keep the dispatch record and retrieve the report later with task_result (${target}). Do not poll.`,
