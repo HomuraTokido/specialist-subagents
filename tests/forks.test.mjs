@@ -344,6 +344,13 @@ describe('[C-7] seat_start fork: a fork with or without the expert\'s context', 
     assert.equal(got.expertise, 'fake-forker');
   });
 
+  it('[C-7] a directory-free fresh call does not announce a persistent expert', async () => {
+    const opened = await w.start({ fork: 'fresh', task: 'run:10' });
+    assert.match(opened.note, /one-shot/);
+    assert.doesNotMatch(opened.note, /new expert/);
+    await w.ended(opened.seat);
+  });
+
   it('[C-7] a fork asked for where there is no expert yet opens the expert; a wrong value is refused', async () => {
     const cwd = w.dir('no-expert');
     const opened = await w.start({ cwd, fork: 'fresh', task: 'run:10' });

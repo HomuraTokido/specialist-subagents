@@ -118,6 +118,30 @@ describe('daemon + MCP shell + one dispatch', () => {
     }
   });
 
+  it('[C-7] both MCP entry points offer Fresh Mode for ordinary specialist work', async () => {
+    for (const lang of ['en', 'zh']) {
+      const client = startMcp(service, { SPECIALIST_SUBAGENTS_LANG: lang });
+      try {
+        const { instructions } = (await client.init(TEST_HOST)).result;
+        const { tools } = (await client.request('tools/list')).result;
+        const start = tools.find(tool => tool.name === 'seat_start');
+        const { fork } = start.inputSchema.properties;
+        assert.deepEqual(fork.enum, ['context', 'fresh']);
+        assert.ok(!start.inputSchema.required.includes('fork'));
+        for (const text of [instructions, start.description, fork.description]) {
+          assert.match(text, /fresh/i);
+          assert.match(text, lang === 'zh' ? /独立完成|自足|足够完成/ : /self-contained/i);
+        }
+        for (const role of ['coder', 'handyman']) {
+          const guide = await client.tool('dispatch_guide', { role });
+          assert.match(guide.text, /fork.*fresh/);
+        }
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
   it('[S-7] --profile core hides the 5 refinement and rollback tools and refuses calling them', async () => {
     const coreMcp = startMcp(service, {}, ['--profile', 'core']);
     try {
@@ -466,6 +490,28 @@ describe('daemon + MCP shell + one dispatch', () => {
       }
     } finally {
       fs.rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it('[C-7][O-7] a fresh specialist keeps the requested tier and read-only sandbox', async () => {
+    const cwd = tempDir('ssa-fresh-tier-');
+    try {
+      await service.call('POST', '/backend', { mode: 'codex', max: false });
+      const args = { cwd, role: 'explorer', level: 'max', task: 'Map the config keys' };
+      const first = JSON.parse((await mcp.tool('seat_start', args)).text);
+      await service.waitSeat(first.seat);
+      const fork = JSON.parse((await mcp.tool('seat_start', { ...args, fork: 'fresh' })).text);
+      assert.equal(fork.fresh, true);
+      assert.equal(fork.initial_route.level, 'max');
+      assert.deepEqual(fork.initial_route, first.initial_route);
+      await service.waitSeat(fork.seat, ['closed']);
+      const call = fs.readFileSync(service.env.FAKE_CODEX_CALLS, 'utf8').trim().split('\n')
+        .map(line => JSON.parse(line)).findLast(entry => !entry.closing);
+      assert.ok(call.args.includes('model_reasoning_effort="xhigh"'));
+      assert.equal(call.args[call.args.indexOf('-s') + 1], 'read-only');
+      assert.ok(!call.args.includes('resume'));
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
     }
   });
 

@@ -6,6 +6,7 @@ The service contract is `roles/tester.md`. Shared rules: `dispatch_guide` withou
 
 - An observable claim needs independent verification: a fix, implementation, or integration.
 - Independence is part of the deliverable; an author's own checks do not count as a second verification.
+- Use `fork: "fresh"` for an independent check. Omit `fork` to repeat an earlier setup using the same evidence and commands.
 
 ## Required brief
 

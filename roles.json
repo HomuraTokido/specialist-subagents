@@ -314,7 +314,7 @@
     "wall_order": 1,
     "skill_loop": false,
     "contract": "roles/handyman.md",
-    "contract_version": "1.2.0",
+    "contract_version": "1.2.1",
     "tier": "presets",
     "grant": [
       "read",
@@ -346,7 +346,7 @@
   "leader": {
     "title": "Leader",
     "contract": "roles/leader.md",
-    "contract_version": "2.0.1",
+    "contract_version": "2.1.0",
     "tier": "presets",
     "grant": [
       "read",

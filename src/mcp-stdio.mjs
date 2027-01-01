@@ -292,20 +292,23 @@ const toolsForHost = () => [
     name: 'seat_start',
     description: [
       'Hand a task to a role. Returns the seat, run and initial_route (planned backend and model, or null for a custom runner). Read task_result for actual execution after fallback.',
+      message(
+        '先判断派单能否节省总成本。需要反复沟通就自己做，验收说不清就先拆，不并行写同一批文件。按专业选岗（role_list）。一次性实现仍找 coder，只有无对应专岗的杂活才找 handyman。每个岗位的 skill_loop 设置决定是否参加技能改进。',
+        'Compare handoff, verification and rework costs at actual model prices. Keep work needing repeated exchanges, split unclear acceptance criteria, and never parallelize overlapping writes. Pick the role by expertise (role_list). Use coder even for a single edit. Reserve handyman for chores outside the specialties. Each role\'s skill_loop setting controls skill refinement.',
+      ),
+      message(
+        '派单前判断本单是否受益于专家历史。凭任务和现场能独立完成、历史无益或需独立复核时，传 fork: "fresh"（Fresh Mode）。依赖既有决策、调查或待办就省略 fork。任务难度和模型档位与此无关。',
+        'Choose history on each dispatch. Use fork: "fresh" (Fresh Mode) for self-contained work where prior context adds little, or for an independent check. Omit fork to reuse decisions, research or unfinished work. Difficulty and model tier are separate choices.',
+      ),
       hostWaitHint() ?? message(
         '保留本次返回的 run。宿主支持完成通知时，继续其他工作或结束本轮，收到通知或被唤醒后用 task_result（run=<run>）取报告。无需另开等待。没有完成通知时，Claude Code 可用 Bash 的 run_in_background 运行 node <this repo>/bin/specialist-subagents.mjs wait <run>（完整命令见返回的 next），命令结束后宿主会唤醒你并带回报告。不能后台运行命令时用 task_wait（run=<run>）。只有没有单号时才用 seat。不要轮询状态。',
         'Keep the returned run number. If your host supports completion notifications, continue other work or end this turn. When notified or woken, use task_result (run=<run>). No separate wait is needed. Without notifications, Claude Code can run node <this repo>/bin/specialist-subagents.mjs wait <run> in Bash with run_in_background (see next for the exact command). The host wakes you with the report when the command ends. If background commands are unavailable, use task_wait (run=<run>). Use seat only if no run number is available. Do not poll seat_show, seat_list, task_result or other status tools to wait.',
       ),
-      'Whether to dispatch at all. Two hard vetoes come first: never dispatch work that needs several rounds of back-and-forth with you, and never dispatch in parallel two writes that touch the same files. Otherwise dispatch only when R clearly exceeds H — R is the raw material you would have to read into your own context doing it yourself, H is the handoff (writing the brief, checking on it, reading the report, verifying it) — and the likelier a redo, the higher the bar. The result has to be checkable in one sentence; if you cannot say how you will check it, split the task further or do it yourself.',
       message(
-        '专业任务交给对应岗位，如写代码找 coder，网络调研找 web_researcher。用 role_list 查看岗位。读一批材料给结论、跑一串命令、做一处小改动等一次性杂活交给 handyman。岗位是否参与 skill 循环由 roles.json 中该岗位的 skill_loop 设置决定。',
-        'Send substantial work to the relevant role (code to coder, web research to web_researcher, and so on). See role_list for available roles. Send small one-shot jobs to handyman, such as reading a batch of material and returning a conclusion, running a string of commands or making one small change. Each role\'s skill_loop setting in roles.json determines whether it participates in the skill loop.',
+        '默认传 cwd 会派给该岗位在这个目录的专家，可用 seat_list 按 cwd 查询。无论目录改动多大，专家都续接原会话，并收到上次以来的变化说明。roles.json 中 expert_by 为 "domain" 的岗位（如 web_researcher）按领域认专家。传 domain 短标签（如 "ai"、"biology"），同一领域由同一专家续接会话。这类岗位拒绝 cwd，使用服务按领域分配的目录，不接收目录变化说明。达到并发上限时拒绝派单。',
+        'By default, with cwd the task goes to that role\'s expert for that directory (seat_list with cwd says who that is). The expert resumes the same session and receives a summary of directory changes since the last visit, regardless of their size. A role that roles.json marks expert_by "domain" (web_researcher) is recognised by its field of knowledge. Pass domain (a short label, e.g. "ai", "biology") and the same domain returns to the same expert with its session. Such a role refuses cwd, uses a service directory chosen per domain and receives no directory-change notices. Refused when the concurrency limit is reached.',
       ),
-      message(
-        '传 cwd 会派给该岗位在这个目录的专家，可用 seat_list 按 cwd 查询。无论目录改动多大，专家都续接原会话，并收到上次以来的变化说明。roles.json 中 expert_by 为 "domain" 的岗位（如 web_researcher）按领域认专家。传 domain 短标签（如 "ai"、"biology"），同一领域由同一专家续接会话。这类岗位拒绝 cwd，使用服务按领域分配的目录，不接收目录变化说明。达到并发上限时拒绝派单。',
-        'With cwd the task goes to that role\'s expert for that directory (seat_list with cwd says who that is). The expert resumes the same session and receives a summary of directory changes since the last visit, regardless of their size. A role that roles.json marks expert_by "domain" (web_researcher) is recognised by its field of knowledge. Pass domain (a short label, e.g. "ai", "biology") and the same domain returns to the same expert with its session. Such a role refuses cwd, uses a service directory chosen per domain and receives no directory-change notices. Refused when the concurrency limit is reached.',
-      ),
-      'To continue with one specific expert, pass its seat id as seat (point dispatch): an idle expert continues with its session and record, and a busy expert gets a parallel fork with its records, whatever cwd or domain you would otherwise have to give. Refused, with the reason and what to do instead, when the seat does not exist, belongs to another role, is archived (the reply says why, and where its record went when it was merged), or is a one-shot seat with nothing to continue. A cwd or domain passed along with seat must be the expert\'s own. The reply\'s note says who took the task, how many times it has been there, and why it was chosen (named, same directory, same field, newly opened).',
+      'To continue with one specific expert, pass its seat id as seat (point dispatch): by default an idle expert continues with its session and record, and a busy expert gets a parallel fork with its records, whatever cwd or domain you would otherwise have to give. Refused, with the reason and what to do instead, when the seat does not exist, belongs to another role, is archived (the reply says why, and where its record went when it was merged), or is a one-shot seat with nothing to continue. A cwd or domain passed along with seat must be the expert\'s own. The reply\'s note says who took the task, how many times it has been there, and why it was chosen (named, same directory, same field, newly opened).',
     ].join('\n\n'),
     inputSchema: {
       type: 'object',
@@ -319,7 +322,13 @@ const toolsForHost = () => [
         owner: { type: 'string', description: 'Who asked for this seat.' },
         parent: { type: 'string', description: 'Parent seat or session, if any.' },
         topic: { type: 'string', description: 'Optional short label that splits one directory into several experts (the object is directory + topic). With a topic the task goes to the expert with exactly that topic, and a topic the directory has no expert for opens a new expert for it (the reply lists the directory\'s other experts, so a mistyped topic shows). Without one it goes to the directory\'s only expert, or, when there are several, to the one without a topic; with several and no topic-less one the call is refused and lists the candidates. Ignored when seat names an expert directly.' },
-        fork: { type: 'string', enum: ['context', 'fresh'], description: 'Hand the task to a fork of the expert (the one seat, cwd + topic or domain picks) instead of the expert itself, busy or not; the fork runs once and is closed, its record filed under the expert. "context": the fork starts from the expert\'s records, as the automatic fork of a busy expert does. "fresh": a new session with none of the expert\'s history (no session, records, hand-off, expertise note or backlog) — for falsifying or reviewing the expert\'s work, a second opinion that must not share its assumptions; its session never becomes the expert\'s. Where the object has no expert yet, a new expert takes the task as usual. Leave it out to use the expert itself when idle or an automatic context fork when busy.' },
+        fork: {
+          type: 'string', enum: ['context', 'fresh'],
+          description: message(
+            '自足任务或独立复核选 "fresh"，不带专家会话、记录、交接、专长或待办，也不替换原会话。需要带历史并行时选 "context"。两种分身均共享工作目录，完成后记录归入原专家。首次指定目录或领域会建立常驻专家。省略时默认续接，忙时自动开 context 分身。',
+            'Use "fresh" for self-contained work or independent review. Skip the session, records, hand-offs, expertise and backlog without replacing the original session. Use "context" to fork with history. Both forks share the workspace and file results under the expert before closing. A first visit to a directory or domain opens a persistent expert. Omit to continue normally (automatic context fork if busy).',
+          ),
+        },
       },
       required: ['role', 'task'],
       additionalProperties: false,

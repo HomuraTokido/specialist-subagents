@@ -5,6 +5,7 @@ The service contract is `roles/web_researcher.md`. Shared rules: `dispatch_guide
 ## When to dispatch
 
 - You need mutable external facts: web pages, versions, prices, release dates, or third-party behavior.
+- Keep the same `domain`. Use `fork: "fresh"` for an independent inquiry. Omit `fork` when comparing against prior findings.
 
 ## Required brief
 

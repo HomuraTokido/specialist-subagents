@@ -5,7 +5,7 @@ Use `product` on demand to turn one user journey into acceptance cases. It can a
 ## What to send
 
 - Name the user, their goal, where they start and what counts as success.
-- Provide the material they can see at each step. Paste it into the task or name the relevant screenshots, help text, documentation or captured output under `cwd`. For an independent first impression, use a fresh seat or a directory containing only those materials.
+- Provide the material they can see at each step. Paste it into the task or name the relevant screenshots, help text, documentation or captured output under `cwd`. For an independent first impression, use `fork: "fresh"`. Limit the materials in `cwd` separately.
 - Ask for observable pass criteria and any missing evidence. Product reads material only. Use `tester` to execute accepted cases.
 
 ## Example

@@ -24,9 +24,17 @@ The lead sets objectives, makes decisions, dispatches, and accepts results. Once
 | Implementation within approved scope | `coder` |
 | Independent verification of a claim | `tester` |
 | Hwiki writing and organization | `librarian` |
-| Other one-off work | `handyman` |
+| General chores outside these specialties | `handyman` |
 
 Use the matching specialist; do not invent roles. The service dispatches `refiner` automatically; the lead does not.
+
+## Choose history for each dispatch
+
+Keep the specialist even for a single task. Ask what this run gains from that expert's past work.
+
+- Omit `fork` to continue decisions, reuse research, or finish prior work. A busy expert automatically forks with history. Use `fork: "context"` to request this even when idle.
+- Use **Fresh Mode** (`fork: "fresh"`) for self-contained work where history adds little, such as an exact edit by `coder`, a large standalone survey by `explorer`, or an independent check by `tester`. Give enough information to start from the current files. Choose model tier separately.
+- Fresh keeps role instructions, enabled skills, role memory, permissions and workspace. It skips expert history and leaves the original session intact. A fork closes after one run. On a first visit to a directory or domain the service creates a persistent expert instead.
 
 ## Writing a brief
 
@@ -42,7 +50,7 @@ Use the matching specialist; do not invent roles. The service dispatches `refine
 ## After dispatch
 
 - Follow `seat_start.next`. On Codex, retrieve `task_result` by run when notified. On Antigravity use the background CLI wait. Other hosts may use `task_wait` only when listed and no background wait is available. Never poll for completion.
-- One owner per job. Do not investigate the same facts in parallel or reread the whole cited batch for reassurance. Return gaps to the same role in the same cwd (same domain for web_researcher), continuing its session.
+- One owner per job. Do not investigate the same facts in parallel or reread the whole cited batch for reassurance. Return gaps to the same role and object. After a fresh fork, include its relevant findings or report path in the follow-up. The original session did not see that exchange.
 - Use `seat_start seat` to name an expert. Use `seat_rename` for names that describe expertise; choose by name in seat_list.
 - Stop a run through `seat_close`. The service stops runs exceeding their role timeout (60 minutes by default).
 

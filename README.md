@@ -106,6 +106,7 @@ When the daemon finds `hwiki` on its PATH, web research requires a backend that 
 | Task | How it works |
 | --- | --- |
 | Continue work in another client | Shared SQLite ledger and named seats keyed by directory (`cwd`) or subject (`domain`), reusable across MCP clients. |
+| Give a specialist a standalone job | [Fresh Mode](#fresh-mode) skips the expert’s past work for one run. Role, tier selection and permissions stay the same. |
 | Check which model handled a task | Compare `seat_start.initial_route` with the backend attempts and usage in `task_result`. |
 | Manage long sessions | The roster suggests a split at 50% context use. At 80%, the model that finished the task writes a handoff in the original session. |
 | Find past results | Finished one-shot seats leave the roster automatically. Look up their reports by run ID. |
@@ -149,7 +150,7 @@ Use it standalone, or pair it optionally with [HomuraTokido/hskills](https://git
 | `tester` | `read`, `shell` | Directory (`cwd`) | Independent tests; no source edits. |
 | `librarian` | `read`, `write` | Directory (`cwd`) | Curate knowledge notes; automatic local `commit`, optional `sync_remote`. |
 | `refiner` | `read`, `write` | Internal dispatch | `skill_refiner: true`; derive role skill candidates from difficulties. |
-| `handyman` | `read`, `write`, `shell` | Directory (`cwd`) | One-off tasks; `skill_loop: false`. |
+| `handyman` | `read`, `write`, `shell` | Directory (`cwd`) | General chores outside the specialties. Same-directory calls can resume. `skill_loop: false`. |
 | `leader` | `read`, `write`, `shell`, `dispatch` | Directory (`cwd`) | Only `claude / codex / antigravity`; `timeout_minutes: 240`; `skill_loop: false`. |
 
 **When to call Product.** If a user sees “Export complete” but cannot find the file, give `product` the visible steps and messages. It proposes a way to verify that the user can locate the export. You choose which cases to adopt and can ask `tester` to run them. No Product review is required for other tasks.
@@ -248,6 +249,18 @@ Use `node bin/specialist-subagents.mjs rollback <role> --reason "why"` or `skill
 | Verdict and memory (3) | `seat_verdict`, `memory_write`, `memory_read` | `accepted` / `revised` / `rejected`; latter two feed difficulties. Memory: 4000 characters/item, 4096-byte injection budget; `fact` before `lesson` / `note`. |
 | Difficulties and evolution (5) | `difficulty_report`, `difficulty_decide`, `candidates`, `candidate_decide`, `skill_rollback` | Inspect/adjudicate evidence; review skill candidate diffs and `enable` / `reject` / `defer` / `supersede`. Hidden and disabled under `--profile core`. |
 | Dispatch guide (1) | `dispatch_guide` | Read the leader guide or `dispatch/<role>.md`. |
+
+## Fresh Mode
+
+Choose the role first, then decide whether its history helps. For example, an existing `coder` can do this edit using only the brief and current files. Pass an existing absolute directory to `seat_start`.
+
+```json
+{"role":"coder","cwd":"/project","fork":"fresh","task":"Change only the button text in src/Save.tsx from Save to Save draft. Report the changed line."}
+```
+
+Use `fork: "fresh"` for self-contained tasks of any size or an independent assessment. The fork keeps the role contract, enabled skill, shared role memory and workspace. It skips the expert’s session, reports, handoffs, expertise and backlog. Files are shared, so avoid overlapping writes. The report stays on record when the fork closes. The original session remains available.
+
+Omit `fork` when previous decisions or research matter. A busy expert automatically forks with history. Set `fork: "context"` to do that even when idle. A first visit to a directory or domain opens a persistent expert with no history. A directory role called without a seat or `cwd` runs once in a temporary directory.
 
 ## Core Mechanisms
 
