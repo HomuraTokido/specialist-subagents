@@ -86,7 +86,7 @@ Chinese dispatch originals live in `dispatch/zh-CN/`. `roles/*.md` deliberately 
 
 ### WSL2 client with a Windows daemon
 
-Run the stdio bridge in WSL2 so it can notify the original Codex session. To share an existing Windows daemon, add these settings to the bridge's environment. Use the actual port of that daemon and confirm that its `/health` response has the same PID and ledger from both systems.
+Run the stdio bridge in WSL2 alongside the WSL Codex app-server. Note that when Windows Codex Desktop opens a WSL2 project, it launches the WSL `codex app-server` over stdio without a listening `app-server-control.sock` and does not expose `CODEX_APP_TOOLS_PIPE_PATH` or `CODEX_APP_TOOLS_TOKEN` to third-party MCP servers; completion registration therefore reports unavailable (distinguishing missing/dangling/unresponsive control sockets from unloaded threads), and results should be retrieved with `task_result(run=...)`. To share an existing Windows daemon, add these settings to the bridge's environment. Use the actual port of that daemon and confirm that its `/health` response has the same PID and ledger from both systems.
 
 ```toml
 [mcp_servers.specialist-subagents.env]

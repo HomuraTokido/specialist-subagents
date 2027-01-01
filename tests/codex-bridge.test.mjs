@@ -76,6 +76,52 @@ test('O-2: Linux check failure returns a generic reason without starting a wait'
   assert.doesNotMatch(JSON.stringify([result, f.receipts()]), /PRIVATE/);
 });
 
+test('O-2: Linux registration distinguishes dangling socket, missing socket, unresponsive socket, and unloaded thread without leaking raw errors', async (t) => {
+  const cases = [
+    ['socket_dangling', /registration failed: control socket symlink is dangling/],
+    ['socket_missing', /registration failed: control socket not found/],
+    ['socket_unresponsive', /registration failed: control socket has no active listener/],
+    ['thread_not_loaded', /registration failed: current thread is not loaded in this host/],
+  ];
+  for (const [index, [code, pattern]] of cases.entries()) {
+    const serverClient = fakeServer();
+    serverClient.check = async () => {
+      throw Object.assign(new Error(`PRIVATE /secret/${code}`), { code, deliveryUnknown: false });
+    };
+    const f = fixture(t, true, { appClient: undefined, serverClient });
+    const result = await f.bridge.register({ ...started, run: 70 + index }, meta);
+    assert.equal(result.state, 'unavailable');
+    assert.match(result.reason, pattern);
+    assert.equal(f.waits.length, 0);
+    assert.equal(f.receipts()[0].state, 'delivery_failed');
+    assert.match(f.receipts()[0].error, pattern);
+    assert.doesNotMatch(JSON.stringify([result, f.receipts()]), /PRIVATE|\/secret\//);
+  }
+});
+
+test('O-2: Linux delivery distinguishes unloaded thread, dangling socket, host rejection, and timeout without leaking raw errors', async (t) => {
+  const cases = [
+    [80, 'thread_not_loaded', false, 'delivery_failed', /delivery failed: original thread is not loaded/],
+    [81, 'socket_dangling', false, 'delivery_failed', /delivery failed: control socket symlink is dangling/],
+    [82, 'delivery_rejected', false, 'delivery_failed', /delivery failed: host rejected turn start/],
+    [83, 'delivery_timeout', true, 'delivery_unknown', /delivery outcome unknown: turn start timed out/],
+  ];
+  for (const [run, code, deliveryUnknown, expectedState, pattern] of cases) {
+    const serverClient = fakeServer();
+    serverClient.deliver = async () => {
+      throw Object.assign(new Error(`PRIVATE /secret/${code}`), { code, deliveryUnknown });
+    };
+    const f = fixture(t, true, { appClient: undefined, serverClient });
+    assert.equal((await f.bridge.register({ ...started, run }, meta)).state, 'watching');
+    f.completions.get(run)({ ended: true, status: 'done' });
+    await tick();
+    const receipt = f.receipts().find((r) => r.run === run);
+    assert.equal(receipt.state, expectedState);
+    assert.match(receipt.error, pattern);
+    assert.doesNotMatch(JSON.stringify(receipt), /PRIVATE|\/secret\//);
+  }
+});
+
 test('O-2: Linux rejection and unknown delivery remain distinct and prevent resend after restart', async (t) => {
   const serverClient = fakeServer();
   serverClient.deliver = async (threadId, prompt) => {

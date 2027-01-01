@@ -10,6 +10,51 @@ const nonempty = (value) => typeof value === 'string' && value.trim().length > 0
 const validRun = (value) => Number.isSafeInteger(value) && value > 0;
 const failure = (message, deliveryUnknown = false) => Object.assign(new Error(message), { deliveryUnknown });
 
+// Safe allowlist of structured Linux App Server failure codes; raw error text and paths are never echoed.
+const LINUX_REGISTRATION_REASONS = {
+  socket_missing: 'Linux App Server registration failed: control socket not found',
+  socket_dangling: 'Linux App Server registration failed: control socket symlink is dangling',
+  socket_unresponsive: 'Linux App Server registration failed: control socket has no active listener',
+  socket_unsafe: 'Linux App Server registration failed: control socket failed safety checks',
+  socket_connect_failed: 'Linux App Server registration failed: could not connect to control socket',
+  ws_missing: 'Linux App Server registration failed: ws module is unavailable',
+  thread_not_loaded: 'Linux App Server registration failed: current thread is not loaded in this host',
+  request_rejected: 'Linux App Server registration failed: host rejected the request',
+  timeout: 'Linux App Server registration failed: host request timed out',
+};
+
+const LINUX_DELIVERY_REASONS = {
+  socket_missing: 'Linux App Server delivery failed: control socket not found',
+  socket_dangling: 'Linux App Server delivery failed: control socket symlink is dangling',
+  socket_unresponsive: 'Linux App Server delivery failed: control socket has no active listener',
+  socket_unsafe: 'Linux App Server delivery failed: control socket failed safety checks',
+  socket_connect_failed: 'Linux App Server delivery failed: could not connect to control socket',
+  ws_missing: 'Linux App Server delivery failed: ws module is unavailable',
+  thread_not_loaded: 'Linux App Server delivery failed: original thread is not loaded in this host',
+  delivery_rejected: 'Linux App Server delivery failed: host rejected turn start',
+  request_rejected: 'Linux App Server delivery failed: host rejected the request',
+  timeout: 'Linux App Server delivery failed: host request timed out',
+};
+
+function registrationReason(useServer, err) {
+  if (useServer) {
+    return LINUX_REGISTRATION_REASONS[err?.code] ?? 'Linux App Server or completion registration unavailable';
+  }
+  return 'App access or completion registration unavailable';
+}
+
+function deliveryReason(useServer, err, unknown) {
+  if (useServer) {
+    if (unknown) {
+      return err?.code === 'delivery_timeout'
+        ? 'Linux App Server delivery outcome unknown: turn start timed out'
+        : 'Linux App Server delivery outcome unknown';
+    }
+    return LINUX_DELIVERY_REASONS[err?.code] ?? 'Linux App Server delivery rejected or unavailable';
+  }
+  return unknown ? 'App delivery outcome unknown' : 'App delivery rejected or unavailable';
+}
+
 // Only the metadata supplied by the MCP transport can identify the caller.
 export function callerMetadata(meta) {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
@@ -244,9 +289,8 @@ export class CodexCompletionBridge {
       this.recover(caller.threadId, useServer);
       this.watch(receipt, useServer);
       return { state: 'watching', run: receipt.run };
-    } catch {
-      const reason = useServer ? 'Linux App Server or completion registration unavailable'
-        : 'App access or completion registration unavailable';
+    } catch (err) {
+      const reason = registrationReason(useServer, err);
       this.log(reason);
       // Do not overwrite a watcher or an in-flight/delivered receipt on a later failed registration.
       if (!this.watchers.has(this.key(receipt.threadId, receipt.run)) && receipt.state === 'watching') {
@@ -304,8 +348,9 @@ export class CodexCompletionBridge {
         if (this.closed) throw failure('Bridge closed during delivery', true);
         this.setState(receipt, 'delivered');
       } catch (err) {
-        const state = err.deliveryUnknown !== false ? 'delivery_unknown' : 'delivery_failed';
-        this.setState(receipt, state, state === 'delivery_unknown' ? 'App delivery outcome unknown' : 'App delivery rejected or unavailable');
+        const unknown = err?.deliveryUnknown !== false;
+        const state = unknown ? 'delivery_unknown' : 'delivery_failed';
+        this.setState(receipt, state, deliveryReason(useServer, err, unknown));
         this.log(receipt.error);
       }
     }).catch(() => {

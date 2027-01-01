@@ -94,7 +94,7 @@ Antigravity 执行后端使用可执行文件 `agy`，安装后先确认能在�
 
 ### WSL2 客户端共用 Windows 服务
 
-让 stdio MCP 留在 WSL2，方便它通知原来的 Codex 会话。先在两边查询 Windows 服务的 `/health`，核对进程号和台账路径一致，再把下面两项加到 WSL 的 MCP 环境。端口按 Windows 实际监听值填写。已有 env 表时合入字段，保留原有通知和认证配置。
+让 stdio MCP 留在 WSL2，与 WSL 侧的 `codex app-server` 同侧运行。注意：Windows 上的 Codex Desktop 打开 WSL2 项目时，以纯 stdio 模式启动 WSL `codex app-server`，不监听 `app-server-control.sock`，也不向第三方 MCP 暴露 `CODEX_APP_TOOLS_PIPE_PATH` 与 `CODEX_APP_TOOLS_TOKEN`；因此该场景下自动完成通知会如实报告不可用（明确区分控制 socket 缺失、断链、无监听或当前线程未加载），完成后请按 `run` 调用 `task_result` 取回结果。先在两边查询 Windows 服务的 `/health`，核对进程号和台账路径一致，再把下面两项加到 WSL 的 MCP 环境。端口按 Windows 实际监听值填写。已有 env 表时合入字段，保留原有通知和认证配置。
 
 ```toml
 [mcp_servers.specialist-subagents.env]
