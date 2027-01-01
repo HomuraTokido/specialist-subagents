@@ -404,16 +404,15 @@ export function forkNote(recordFile, expertise, kind = null, handoffFile = '', h
 }
 
 // A session started on purpose without the seat's history (2026-10-24), in one of two shapes:
-//   - a fresh fork (seat_start fork "fresh"): an independent second look at the expert's object, for
-//     falsifying or reviewing, where the expert's own understanding is what is being doubted, so its
-//     session, records, hand-off and backlog are all left out (exec.mjs passes none of them);
+//   - a fresh fork (seat_start fork "fresh"): same role, no expert history. The brief
+//     determines the work, which can include implementation as well as independent review.
 //   - a takeover (takeOver below): the seat's session was stopped halfway by the backend model's safety
 //     filter, and a new session, with none of that session's history, carries on from what is on disk.
 // Both get their role's contract, skill and memory like any fresh session; this note says why nothing else.
 export function freshNote({ takeover = null } = {}) {
   if (!takeover) {
     return '（服务消息）你是这个对象的一个不带历史的新实例：服务有意没给你这个对象专家的会话、记录、交接和未完成清单，' +
-      '用途是独立复核或第二意见。只凭现场（文件、命令输出）和这一单的任务判断；不要去找、也不要采信专家以前的结论，要用的事实自己核实。';
+      '请按岗位合同完成本单任务，依据本单提供的材料和当前现场工作。不要自行找回专家历史。若要求独立复核，请自行核实证据。';
   }
   return [
     `（服务消息）这一单原本由这个对象的常驻专家在做，做到一半，它的会话被后端停下了（${takeover.stopped}）。` +

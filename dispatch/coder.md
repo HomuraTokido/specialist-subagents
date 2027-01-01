@@ -6,6 +6,7 @@ The service contract is `roles/coder.md`. This guide governs dispatching. See th
 
 - The objective, allowed changes, and acceptance criteria are settled; implementation remains.
 - Product semantics, architecture, and interface tradeoffs remain the lead's decisions.
+- Use `fork: "fresh"` for a self-contained edit with a complete plan. Omit `fork` when the implementation relies on earlier work.
 
 ## Required brief (do not dispatch with gaps)
 
@@ -21,7 +22,7 @@ The lead fixes the implementation approach; coder follows it. Specify files, cha
 ## After delivery
 
 - Coder delivers unverified implementation claims and runs neither tests nor builds. Dispatch tester or have the lead run the narrowest relevant check.
-- Return gaps to coder in the same cwd, stating the previous conclusion and required follow-up.
+- Return gaps to coder in the same cwd. Include the prior conclusion and required changes, especially after a fresh fork closes.
 - Coder does not commit or push; the lead handles commits after acceptance.
 
 ## Do not

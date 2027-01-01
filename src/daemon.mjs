@@ -1077,7 +1077,7 @@ export async function route(req, res) {
       const expertName = expert?.name ?? opened.expert;
       const how = opened.named ? message('（按点名）', ' (named directly)', lang) : '';
       if (opened.fresh) {
-        // 2026-10-24: fork "fresh", a second look without the expert's history.
+        // Fresh Mode skips the expert history for this run only.
         note = message(
           `交给了「${expertName}」的不带上下文的分身（${seat}）${how}：新会话，不带专家的会话、记录、交接和未完成清单，只凭现场判断；跑完记录归入专家，专家下一单仍续它自己的会话`,
           `Dispatched to a fresh-context fork of "${expertName}" (${seat})${how}: clean session with none of the expert’s history, records, hand-offs, or backlog; events file back under the expert while its own session stays untouched`,
@@ -1121,10 +1121,10 @@ export async function route(req, res) {
       );
     }
     // A fork asked for where the object has no expert yet: the new expert has no history to leave out.
-    if (input.fork && !opened?.fork) {
+    if (input.fork && !opened?.fork && (input.cwd || opened?.domain)) {
       note += message(
-        '（要的是分身，但这里还没有这个岗位的专家：新开的专家本来就不带任何记录）',
-        ' (fork requested, but no existing expert existed yet, so a clean new expert was opened)',
+        '（要的是分身，但这里还没有这个岗位的专家：已新建常驻专家，本单没有历史可继承）',
+        ' (fork requested, but no existing expert existed yet, so a new persistent expert was opened without history)',
         lang,
       );
     }

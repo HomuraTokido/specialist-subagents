@@ -435,6 +435,8 @@ describe('the result file says how the session was loaded', () => {
     const [handed] = fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).slice(before).map((line) => JSON.parse(line));
     assert.equal(handed.args.includes('resume'), false);
     assert.match(handed.prompt, /不带历史的新实例/);
+    assert.doesNotMatch(handed.prompt, /用途是独立复核或第二意见/, 'a standalone task need not be a review');
+    assert.match(handed.prompt, /本单任务/);
     assert.doesNotMatch(handed.prompt, /会读文件/, 'no expertise note');
     const pi = await run({ mode: 'deepseek', sessionFile: one.sessionFile, task: '问：zeta', fresh: true });
     assert.equal(pi.load, 'fresh');

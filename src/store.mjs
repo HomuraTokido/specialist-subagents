@@ -1329,9 +1329,9 @@ const isBusy = (row) => row.state === 'running' || row.state === 'open';
 // second expert of the same directory with none of the first one's understanding.
 //
 // 2026-10-24: the caller can also ask for a fork (seat_start `fork`), busy expert or not: "context" is
-// the fork above; "fresh" is one with none of the expert's history, for a second look that must not
-// share the expert's assumptions (falsifying, reviewing). A fresh fork has no `previous`: exec.mjs hands
-// it no session, records, hand-off, expertise or backlog, and never makes its session the expert's.
+// the fork above. For self-contained work or an independent assessment, "fresh" skips history.
+// A fresh fork has no `previous`. exec.mjs passes no session, records, hand-off, expertise or
+// backlog and does not replace the original session when the fork finishes.
 function openFork(expert, { role, owner = null, fresh = false, lang = language() }) {
   return {
     ...openSeat({

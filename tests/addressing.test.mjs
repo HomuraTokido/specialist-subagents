@@ -231,6 +231,24 @@ describe('[E-2] [E-3] point dispatch and the note', () => {
     assert.ok(shown.events.some((e) => e.kind === 'session' && /Continuing prior session/.test(e.body)));
   });
 
+  it('[C-7] existing handyman directories and research domains opt into fresh forks per job', async () => {
+    for (const args of [
+      { role: 'handyman', cwd: w.dir('chores'), task: 'TASK-CHORES' },
+      { role: 'web_researcher', domain: 'standalone-check', task: 'finish-after:10' },
+    ]) {
+      const first = await w.start({ ...args, fork: 'fresh' });
+      assert.equal(first.fork, undefined);
+      assert.match(first.note, /persistent expert/);
+      const fork = await w.start({ ...args, fork: 'fresh' }, { wait: false });
+      assert.equal(fork.fresh, true);
+      assert.equal(fork.expert, first.seat);
+      await w.service.waitSeat(fork.seat, ['closed']);
+      const followUp = await w.start(args);
+      assert.equal(followUp.reused, true);
+      assert.equal(followUp.seat, first.seat);
+    }
+  });
+
   it('[E-3] a dispatch with no cwd says it was a one-shot', async () => {
     const shot = await w.start({ role: 'tester', task: 'TASK-ONESHOT' });
     assert.match(shot.note, /one-shot seat/);

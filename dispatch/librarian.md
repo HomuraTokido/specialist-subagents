@@ -5,6 +5,7 @@ The service contract is `roles/librarian.md`. Shared rules: `dispatch_guide` wit
 ## When to dispatch
 
 - Write verified findings to Hwiki, organize notes, or list stale notes.
+- Use `fork: "fresh"` for an independent batch. Omit `fork` to continue a previous curation plan. Both share the workspace and commit rules.
 
 ## Required brief
 

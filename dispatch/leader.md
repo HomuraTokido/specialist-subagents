@@ -6,6 +6,7 @@ The service contract is `roles/leader.md`. Shared rules: `dispatch_guide` withou
 
 - You want to act as the client for an entire requirement, delegating decomposition, implementation decisions, member dispatch, and acceptance. The upstream host passes the requirement; leader chooses an available Claude Code, Codex, or Antigravity backend (R-6).
 - For a small job with one acceptance sentence, dispatch the member directly. Another lead adds cost.
+- For a self-contained requirement, `fork: "fresh"` skips this lead’s history. The lead chooses history separately for each member.
 
 ## Required brief
 
