@@ -862,17 +862,20 @@ export function nextSkillVersion(role) {
 // `file` and `whyFile` are decided by the caller from the version, so the row is written after the
 // files exist: a candidate row never points at nothing.
 export function createCandidate({ role, version, file, whyFile, ids, baseSha = null, warnings = [], runId = null }) {
-  const database = conn();
-  const at = now();
-  const info = database
-    .prepare(
-      `INSERT INTO candidates (role, version, file, why_file, difficulty_ids, base_sha, state, warnings, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
-    )
-    .run(role, version, file, whyFile, JSON.stringify(ids), baseSha, warnings.length ? JSON.stringify(warnings) : null, at, at);
-  const id = Number(info.lastInsertRowid);
-  if (runId !== null) finishCandidateRun(runId, { status: 'done', candidateId: id });
-  return getCandidate(id);
+  // Cross-connection readers must not see a pending candidate before its run link is committed.
+  return inTransaction(() => {
+    const database = conn();
+    const at = now();
+    const info = database
+      .prepare(
+        `INSERT INTO candidates (role, version, file, why_file, difficulty_ids, base_sha, state, warnings, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`
+      )
+      .run(role, version, file, whyFile, JSON.stringify(ids), baseSha, warnings.length ? JSON.stringify(warnings) : null, at, at);
+    const id = Number(info.lastInsertRowid);
+    if (runId !== null) finishCandidateRun(runId, { status: 'done', candidateId: id });
+    return getCandidate(id);
+  }, { required: true });
 }
 
 export function getCandidate(id) {

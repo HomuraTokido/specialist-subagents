@@ -158,7 +158,7 @@
 
 **S-1 困难账本（原 FR-21）。** 困难由 runner 从痕迹识别，不问模型；按"角色 × 类型 × 工具"归类；组长和「マスター」裁决去向（合同、派活经验、服务、工具或项目、接受）；角色本职不算困难（`expected_traces`）。另外每条困难记下它属于哪个专家。验收：`tests/skill-loop.test.mjs`、`tests/expected-traces.test.mjs` 现有用例；新写测试——困难记录里有专家座位号。
 
-**S-2 skill 循环照常运行。** 一个角色攒满 5 条新困难，服务派 refiner 写这个角色 skill 的候选版本，不启用，等审核。`skill_loop: false` 的角色（现在是 handyman 和 leader）不走：杂活的教训只能用一次（2026-10-10「マスター」）。2026-10-10「マスター」明确：持久性没立住时也不停这个循环。验收：`tests/skill-loop.test.mjs` 现有用例。
+**S-2 skill 循环照常运行。** 一个角色攒满 5 条新困难，服务派 refiner 写这个角色 skill 的候选版本，不启用，等审核。`skill_loop: false` 的角色（现在是 handyman 和 leader）不走：杂活的教训只能用一次（2026-10-10「マスター」）。2026-10-10「マスター」明确：持久性没立住时也不停这个循环。由 refiner 生成的候选与 run 关联须同时可见。验收：`tests/skill-loop.test.mjs` 现有用例与 `tests/ledger.test.mjs` 中的回滚用例。
 
 **S-3 审核门。** 候选版本由组长逐条把依据的困难判成真、不成立、偶发，再启用或退回；只有启用才写进 HSkills。理由：skill 是假设，经验要过审核门才变成规则（skill-refinement："The review gate is the point."）。验收：`tests/skill-loop.test.mjs` 的 enable / reject 用例。
 

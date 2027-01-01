@@ -22,6 +22,35 @@ before(async () => {
 });
 after(() => env?.cleanup());
 
+it('[S-2] rolls back candidate creation when linking candidate_runs fails', () => {
+  const runId = store.startCandidateRun({ role: 'explorer', ids: [1] });
+  const uniqueFile = `candidates/explorer-atomic-rollback-${runId}.md`;
+  const triggerName = `fail_candidate_link_${runId}`;
+  const observer = new DatabaseSync(env.file);
+  try {
+    observer.exec(
+      `CREATE TRIGGER ${triggerName} BEFORE UPDATE OF candidate_id ON candidate_runs
+       WHEN NEW.id = ${runId}
+       BEGIN
+         SELECT RAISE(ABORT, 'forced candidate link failure');
+       END;`
+    );
+    assert.throws(
+      () => store.createCandidate({ role: 'explorer', version: 999, file: uniqueFile, whyFile: null, ids: [1], runId }),
+      /forced candidate link failure/,
+    );
+    const row = observer.prepare('SELECT id FROM candidates WHERE file = ?').get(uniqueFile);
+    assert.equal(row, undefined);
+  } finally {
+    try {
+      observer.exec(`DROP TRIGGER IF EXISTS ${triggerName}`);
+    } finally {
+      observer.close();
+      store.deleteCandidateRun(runId);
+    }
+  }
+});
+
 describe('recordSeatVerdict', () => {
   const difficulties = () => {
     const db = new DatabaseSync(env.file, { readOnly: true });
