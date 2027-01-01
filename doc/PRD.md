@@ -164,7 +164,7 @@
 
 **S-1 困难账本（原 FR-21）。** 困难由 runner 从痕迹识别，不问模型；按"角色 × 类型 × 工具"归类；组长和「マスター」裁决去向（合同、派活经验、服务、工具或项目、接受）；角色本职不算困难（`expected_traces`）。另外每条困难记下它属于哪个专家。验收：`tests/skill-loop.test.mjs`、`tests/expected-traces.test.mjs` 现有用例；新写测试——困难记录里有专家座位号。
 
-**S-2 skill 循环照常运行。** 一个角色攒满 5 条新困难，服务派 refiner 写这个角色 skill 的候选版本，不启用，等审核。`skill_loop: false` 的角色（现在是 handyman 和 leader）不走：杂活的教训只能用一次（2026-10-10「マスター」）。2026-10-10「マスター」明确：持久性没立住时也不停这个循环。验收：`tests/skill-loop.test.mjs` 现有用例。
+**S-2 skill 循环照常运行。** 一个角色攒满 5 条新困难，服务派 refiner 写这个角色 skill 的候选版本，不启用，等审核。`skill_loop: false` 的角色（现在是 handyman 和 leader）不走：杂活的教训只能用一次（2026-10-10「マスター」）。2026-10-10「マスター」明确：持久性没立住时也不停这个循环。由 refiner 生成的候选与 run 关联须同时可见。验收：`tests/skill-loop.test.mjs` 现有用例与 `tests/ledger.test.mjs` 中的回滚用例。
 
 **S-3 审核门。** 候选版本由组长逐条把依据的困难判成真、不成立、偶发，再启用或退回；只有启用才写进 HSkills。理由：skill 是假设，经验要过审核门才变成规则（skill-refinement："The review gate is the point."）。验收：`tests/skill-loop.test.mjs` 的 enable / reject 用例。
 
@@ -188,6 +188,8 @@
 
 2026-12-27 · Codex Desktop 通过 SSH 使用 Linux 时，已启用完成通知且宿主未提供桌面管道的 MCP 可通过同一用户的本机 Codex App Server 向已加载的原会话交付独立工具输出。沿用原运行号及投递记录，不模拟用户发言，不跨实例恢复会话。原会话不可用时报告失败，发送后结果不明时禁止自动重发。验收时让首次派活的轮次结束，确认无需用户追加输入，原会话自动继续一次并按原运行号取回结果。
 
+2027-01-01 · Linux App Server 完成通知在注册与投递失败时须明确区分控制 socket 缺失、符号链接断链、无活动监听、安全校验未通过、缺少 `ws` 依赖、当前线程未在该宿主加载、宿主拒绝请求、连接超时与发送后结果不明，不得泄露私有路径或原始错误正文。Windows 上 Codex Desktop 打开 WSL 项目时，宿主以纯 stdio 模式启动 WSL `codex app-server` 且不向第三方 MCP 暴露控制 socket 或桌面管道凭证，此时如实报告不可用，不伪造成功、不绕过宿主授权、不启动额外 Codex 进程。验收覆盖 `tests/codex-app-server.test.mjs` 与 `tests/codex-bridge.test.mjs`。
+
 **O-3 并发上限（原 FR-6）。** 同时最多 10 单，超了直接拒并说明当前数。验收：现有用例。
 
 **O-4 有界报告（原 FR-14）。** 每单的最终报告落进 `.data/reports/`，取结果时默认只回有界的一段，超了给全文路径；报告记字节数和哈希。验收：现有报告用例；新写测试检查字节数和哈希字段。
@@ -201,6 +203,8 @@
 **O-7 单次档位。** `seat_start` 和 HTTP 接受可选 `level`（`standard`、`max`），对这一单覆盖常规档位，不改全局偏好、后端限制、下一次派单或自动交接。非法值在创建座位前拒绝。验收检查新开和续接及首选路由，依赖 O-1。
 
 2026-12-27 · MCP 按握手客户端选择等待。Antigravity 使用后台 CLI，Codex 使用原对话完成通知或按 run 取回。两者在 full、core 和 Leader 均隐藏并拒绝 `task_wait`，其余客户端保留阻塞策略。工具说明按实际忙时分身行为编写。验收见 entry 测试。
+
+2027-01-01 · 「マスター」明确变更需求（「你继续用wsl 你给他加一个task wait 反正就是把别的宿主的功能，或者说把你被没收的功能加回去。只是在windows内不加」）：MCP stdio 进程按自身运行环境判定处于 Linux WSL 时，对识别为 Codex 的客户端（覆盖 `full`、`core` 与 `Leader`）恢复原有 `task_wait` 暴露、调用与指引，复用既有阻塞等待、超时、取消及并发不饥饿实现；不依据 daemon 平台、工作目录、调用参数、元数据或客户端名伪造 WSL。Windows 原生 Codex、非 WSL Linux/macOS Codex 与 Antigravity 保持隐藏并拒绝 `task_wait`，其余宿主不变。`seat_start` 仍非阻塞；若完成通知可登记仍优先完成通知，未登记时 `next`、`dispatch_guide`、`seat_start`、`task_result` 与 `seat_show` 指引使用 `task_wait(run=...)` 或 `task_result(run=...)`。验收见 `tests/entry.test.mjs`（宿主与运行环境矩阵、真实 `tools/list`、`seat_start`、`task_wait` 阻塞/超时/取消/并发）。
 
 ### 4.7 角色与边界
 

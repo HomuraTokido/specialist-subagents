@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { LinuxAppServerClient } from '../src/codex-app-server.mjs';
+import { LinuxAppServerClient, resolveControlSocket } from '../src/codex-app-server.mjs';
 
 function fixture(t, reply, loaded = true) {
   const turns = [];
@@ -49,9 +49,62 @@ test('O-2: Linux never reopens a thread that is absent at delivery', async (t) =
 });
 
 test('O-2: Linux distinguishes rejected from unconfirmed starts', async (t) => {
-  for (const [reply, deliveryUnknown] of [[{ error: { code: -1 } }, false], [null, true], [{ result: {} }, true]]) {
+  for (const [reply, deliveryUnknown, code] of [
+    [{ error: { code: -1 } }, false, 'delivery_rejected'],
+    [null, true, 'delivery_outcome_unknown'],
+    [{ result: {} }, true, 'delivery_outcome_unknown'],
+  ]) {
     const { client, turns } = fixture(t, reply);
-    await assert.rejects(client.deliver('original', 'done'), { deliveryUnknown });
+    await assert.rejects(client.deliver('original', 'done'), { deliveryUnknown, code });
     assert.equal(turns.length, 1);
   }
+});
+
+test('O-2: Linux distinguishes missing, dangling, unsafe, unresponsive sockets and unloaded threads', async (t) => {
+  const enoent = () => Object.assign(new Error('missing'), { code: 'ENOENT' });
+  const symlinkStat = { isSymbolicLink: () => true };
+  const okDir = { uid: 1000, mode: 0o40700 };
+  const okSocket = { uid: 1000, mode: 0o140600, isSocket: () => true };
+
+  assert.throws(
+    () => resolveControlSocket({ CODEX_HOME: '/home/u/.codex' }, { lstatSync: () => { throw enoent(); } }),
+    { code: 'socket_missing', deliveryUnknown: false },
+  );
+  assert.throws(
+    () => resolveControlSocket({ CODEX_HOME: '/home/u/.codex' }, {
+      lstatSync: () => symlinkStat,
+      realpathSync: () => { throw enoent(); },
+    }),
+    { code: 'socket_dangling', deliveryUnknown: false },
+  );
+  assert.throws(
+    () => resolveControlSocket({ CODEX_HOME: '/home/u/.codex' }, {
+      lstatSync: () => symlinkStat,
+      realpathSync: () => '/tmp/codex-daemon-1000/sock',
+      statSync: (p) => (p.endsWith('sock') ? { ...okSocket, mode: 0o140644 } : okDir),
+      getuid: () => 1000,
+    }),
+    { code: 'socket_unsafe', deliveryUnknown: false },
+  );
+  assert.equal(
+    resolveControlSocket({ CODEX_HOME: '/home/u/.codex' }, {
+      lstatSync: () => symlinkStat,
+      realpathSync: () => '/tmp/codex-daemon-1000/sock',
+      statSync: (p) => (p.endsWith('sock') ? okSocket : okDir),
+      getuid: () => 1000,
+    }),
+    '/tmp/codex-daemon-1000/sock',
+  );
+
+  const unresponsive = new LinuxAppServerClient({}, () => {
+    const ws = new EventEmitter();
+    ws.terminate = ws.close = () => ws.emit('close');
+    queueMicrotask(() => ws.emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })));
+    return ws;
+  });
+  t.after(() => unresponsive.close());
+  await assert.rejects(unresponsive.check('original'), { code: 'socket_unresponsive', deliveryUnknown: false });
+
+  const unloaded = fixture(t, null, false);
+  await assert.rejects(unloaded.client.check('original'), { code: 'thread_not_loaded', deliveryUnknown: false });
 });

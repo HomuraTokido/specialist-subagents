@@ -86,7 +86,7 @@ Chinese dispatch originals live in `dispatch/zh-CN/`. `roles/*.md` deliberately 
 
 ### WSL2 client with a Windows daemon
 
-Run the stdio bridge in WSL2 so it can notify the original Codex session. To share an existing Windows daemon, add these settings to the bridge's environment. Use the actual port of that daemon and confirm that its `/health` response has the same PID and ledger from both systems.
+Run the stdio bridge in WSL2 alongside the WSL Codex app-server. Note that when Windows Codex Desktop opens a WSL2 project, it launches the WSL `codex app-server` over stdio without a listening `app-server-control.sock` and does not expose `CODEX_APP_TOOLS_PIPE_PATH` or `CODEX_APP_TOOLS_TOKEN` to third-party MCP servers; completion registration therefore reports unavailable (distinguishing missing/dangling/unresponsive control sockets from unloaded threads). Because the MCP stdio process runs inside Linux WSL, Codex clients on WSL keep `task_wait` (across `full`, `core`, and Leader) so they can wait by original `run` or retrieve results later with `task_result(run=...)`, while native Windows, non-WSL Linux/macOS Codex clients, and Antigravity keep `task_wait` hidden and refused. To share an existing Windows daemon, add these settings to the bridge's environment. Use the actual port of that daemon and confirm that its `/health` response has the same PID and ledger from both systems.
 
 ```toml
 [mcp_servers.specialist-subagents.env]
@@ -114,7 +114,7 @@ The full profile exposes up to 20 tools. `--profile core` hides five refinement 
 
 `seat_start` accepts `level: "standard"` or `"max"` for one run. A subsequent dispatch keeps the wall’s global settings. In Settings each model menu always shows the complete catalog, including any saved value currently absent from it. Choose **Custom model…** at the bottom to enter an unlisted model.
 
-After the MCP handshake, Codex and Antigravity omit `task_wait` and refuse cached calls to it. Follow `seat_start.next`. Codex uses a completion notification and `task_result` for the same run. If no notification was registered, retrieve the result by run ID later. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
+After the MCP handshake, Antigravity and non-WSL Codex (Windows native, non-WSL Linux, macOS) omit `task_wait` and refuse cached calls to it. Codex MCP clients running inside Linux WSL keep `task_wait` across `full`, `core`, and Leader so they can block on the original `run` when completion notifications are unavailable, while still preferring completion notifications when registration succeeds. Follow `seat_start.next`. Antigravity uses the background CLI wait. Other clients can use `task_wait` when listed.
 
 Two optional policies accept `1` (on) or `0` (off) in the service environment. `SPECIALIST_SUBAGENTS_COMPACT_CONTEXT` reduces ordinary worker context while retaining project rules. `SPECIALIST_SUBAGENTS_REFINE_BY_AGE` also checks low-volume roles every hour. With at least two new difficulties and the oldest at least 14 days old, it can dispatch a refiner and incur model usage. Adjust the thresholds with `SPECIALIST_SUBAGENTS_REFINE_MIN_COUNT` and `SPECIALIST_SUBAGENTS_REFINE_MAX_AGE_DAYS`. Both policies are off by default. Existing five-item batch refinement stays enabled.
 
