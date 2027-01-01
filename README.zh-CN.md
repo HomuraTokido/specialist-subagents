@@ -106,6 +106,7 @@ daemon 在 PATH 找到 `hwiki` 时，需要选择能通过 CLI 写入笔记的�
 | 需求 | 服务如何处理 |
 | --- | --- |
 | 换客户端继续工作 | 服务通过共享的 SQLite 台账，按目录（`cwd`）或领域（`domain`）找到原来的座位。 |
+| 把独立任务交给专岗 | [Fresh Mode](#fresh-mode) 让专家这一单跳过历史。岗位、选档规则和权限保持不变。 |
 | 核对实际使用的模型 | 将 `seat_start.initial_route` 与 `task_result` 中的后端尝试记录和用量报告对照。 |
 | 管理长会话 | 上下文占用达到 50% 时，岗位墙提示拆分。达到 80% 时，由完成任务的模型在原会话中写交接。 |
 | 查询历史结果 | 一次性任务结束后，座位自动归档，仍可凭 run ID 查询报告。 |
@@ -149,7 +150,7 @@ daemon 在 PATH 找到 `hwiki` 时，需要选择能通过 CLI 写入笔记的�
 | `tester` | `read`、`shell` | 目录（`cwd`） | 独立测试，不改源码。 |
 | `librarian` | `read`、`write` | 目录（`cwd`） | 整理知识笔记，自动本地 `commit`，可选 `sync_remote`。 |
 | `refiner` | `read`、`write` | 服务内部派发 | `skill_refiner: true`，按困难证据提炼岗位 skill 候选。 |
-| `handyman` | `read`、`write`、`shell` | 目录（`cwd`） | 一次性杂活，`skill_loop: false`。 |
+| `handyman` | `read`、`write`、`shell` | 目录（`cwd`） | 无对应专岗的通用杂活。同目录可续接，`skill_loop: false`。 |
 | `leader` | `read`、`write`、`shell`、`dispatch` | 目录（`cwd`） | 只走 `claude / codex / antigravity`；`timeout_minutes: 240`；`skill_loop: false`。 |
 
 **什么时候派给 Product？** 用户看到「导出完成」却找不到文件时，把操作步骤和界面提示交给 `product`，让它提出一条能验证用户是否找得到文件的用例。调用方决定采纳哪些用例，可再交给 `tester` 实际验证。其他任务无需经过 Product。
@@ -248,6 +249,18 @@ MCP 握手识别到 Codex 或 Antigravity 后会隐藏 `task_wait`，直接调�
 | 验收与记忆（3） | `seat_verdict`、`memory_write`、`memory_read` | `accepted` / `revised` / `rejected`，后两者进入困难账本。记忆单条 4000 字符，注入预算 4096 字节；`fact` 优先于 `lesson` / `note`。 |
 | 困难与演化（5） | `difficulty_report`、`difficulty_decide`、`candidates`、`candidate_decide`、`skill_rollback` | 查看、裁决困难；审阅 skill 候选 diff，执行 `enable` / `reject` / `defer` / `supersede`。`--profile core` 隐藏并禁用此组。 |
 | 派活指南（1） | `dispatch_guide` | 读取组长指南或 `dispatch/<role>.md`。 |
+
+## Fresh Mode
+
+先选岗位，再判断历史能否帮上忙。比如同一目录的 `coder` 只看本单和当前文件就能改好文案。调用 `seat_start` 时，把示例目录换成项目的绝对路径。
+
+```json
+{"role":"coder","cwd":"/project","fork":"fresh","task":"只把 src/Save.tsx 的按钮文字从「保存」改成「保存草稿」，报告改动行。"}
+```
+
+只靠现场就能独立完成的任务，无论规模大小，都可用 `fork: "fresh"`。独立复核也适用。分身保留岗位合同、已启用的技能、岗位通用记忆和工作目录，跳过专家的会话、报告、交接、专长与待办。分身与专家共享文件，避免并行修改同一批文件。完成后分身关闭，报告归档，原会话保持不变。
+
+要沿用此前的决策或调研结果时，省略 `fork`。专家正忙会自动开带历史的分身，空闲时要这样做可传 `fork: "context"`。首次指定目录或领域会建立常驻专家。目录岗位既不点名也不传 `cwd` 时只在临时目录跑一单。
 
 ## 核心机制
 

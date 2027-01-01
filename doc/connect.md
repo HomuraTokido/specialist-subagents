@@ -145,6 +145,10 @@ Use `node bin/specialist-subagents.mjs rollback <role> --reason "why"` or `skill
 
 Named dispatch validates role, object, archival state, and eligibility; busy persistent experts can use parallel instances according to the service contract. Directory identity follows real paths, including symlinks and junctions. Domain roles use domain names; inspect the roster and reuse them. Without a unique match, the service asks the caller to choose.
 
+## Fresh Mode
+
+Pick the specialist, then decide whether earlier work matters. For a self-contained job add `"fork":"fresh"` to `seat_start`. Set `level` independently. Existing experts return `fork: true`, `fresh: true` and the original `expert` ID. Keep the run ID for follow-up. The workspace is shared. The next ordinary dispatch resumes the original session. A new directory or domain gets a persistent expert on its first visit. Check `note` to distinguish that case from a fork or a temporary run.
+
 ## Operating rules
 
 Dispatch and acceptance policy lives in `dispatch/team-leader.md`; role caller guides are in `dispatch/<role>.md`. The MCP handshake supplies the lead manual; guides are read fresh for new sessions without restarting.
